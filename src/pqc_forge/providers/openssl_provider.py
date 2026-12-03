@@ -12,6 +12,8 @@ removed immediately. Command output is never logged verbatim.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import shutil
 import subprocess
@@ -46,6 +48,171 @@ _DSA_SIZES: dict[str, tuple[int, int, int]] = {
     "ML-DSA-87": (2592, 32, 4627),
 }
 _SLH_PATTERN = re.compile(r"\bSLH-DSA-(?:SHA2|SHAKE)-(?:128|192|256)(?:s|f)\b", re.IGNORECASE)
+
+# Object identifiers for the standardized post-quantum key types. OpenSSL emits
+# SubjectPublicKeyInfo/PKCS#8 containers; these OIDs let us rebuild the
+# containers when only raw key bytes are available.
+_OIDS: dict[str, str] = {
+    "ML-KEM-512": "2.16.840.1.101.3.4.4.1",
+    "ML-KEM-768": "2.16.840.1.101.3.4.4.2",
+    "ML-KEM-1024": "2.16.840.1.101.3.4.4.3",
+    "ML-DSA-44": "2.16.840.1.101.3.4.3.17",
+    "ML-DSA-65": "2.16.840.1.101.3.4.3.18",
+    "ML-DSA-87": "2.16.840.1.101.3.4.3.19",
+}
+
+
+def _public_size(parameter_set: str) -> int | None:
+    if parameter_set in _KEM_SIZES:
+        return _KEM_SIZES[parameter_set][0]
+    if parameter_set in _DSA_SIZES:
+        return _DSA_SIZES[parameter_set][0]
+    return None
+
+
+def _seed_size(parameter_set: str) -> int | None:
+    if parameter_set in _KEM_SIZES:
+        return _KEM_SIZES[parameter_set][1]
+    if parameter_set in _DSA_SIZES:
+        return _DSA_SIZES[parameter_set][1]
+    return None
+
+
+def _private_class(parameter_set: str) -> Any | None:
+    """Return the ``cryptography`` private-key class for a parameter set, if any."""
+
+    family = canonical_algorithm(parameter_set)
+    suffix = parameter_set.rsplit("-", maxsplit=1)[-1]
+    if family == "ML-KEM":
+        from cryptography.hazmat.primitives.asymmetric import mlkem
+
+        return getattr(mlkem, f"MLKEM{suffix}PrivateKey", None)
+    if family == "ML-DSA":
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+
+        return getattr(mldsa, f"MLDSA{suffix}PrivateKey", None)
+    return None
+
+
+def _der_length(size: int) -> bytes:
+    if size < 0x80:
+        return bytes([size])
+    encoded = size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(encoded)]) + encoded
+
+
+def _der_tlv(tag: int, value: bytes) -> bytes:
+    return bytes([tag]) + _der_length(len(value)) + value
+
+
+def _der_oid(dotted: str) -> bytes:
+    parts = [int(part) for part in dotted.split(".")]
+    body = bytes([parts[0] * 40 + parts[1]])
+    for part in parts[2:]:
+        remaining = part
+        chunk = [remaining & 0x7F]
+        remaining >>= 7
+        while remaining:
+            chunk.append((remaining & 0x7F) | 0x80)
+            remaining >>= 7
+        body += bytes(reversed(chunk))
+    return _der_tlv(0x06, body)
+
+
+def _der_read(data: bytes, offset: int) -> tuple[int, bytes, int]:
+    if offset + 2 > len(data):
+        raise ValueError("truncated DER element")
+    tag = data[offset]
+    length = data[offset + 1]
+    offset += 2
+    if length & 0x80:
+        count = length & 0x7F
+        if count == 0 or count > 4 or offset + count > len(data):
+            raise ValueError("invalid DER length")
+        length = int.from_bytes(data[offset : offset + count], "big")
+        offset += count
+    end = offset + length
+    if end > len(data):
+        raise ValueError("truncated DER value")
+    return tag, data[offset:end], end
+
+
+def _spki_to_raw(der: bytes, expected: int | None) -> bytes | None:
+    """Extract the raw public key from a SubjectPublicKeyInfo structure."""
+
+    try:
+        tag, body, end = _der_read(der, 0)
+        if tag != 0x30 or end != len(der):
+            return None
+        tag, _, offset = _der_read(body, 0)
+        if tag != 0x30:  # AlgorithmIdentifier
+            return None
+        tag, bits, end = _der_read(body, offset)
+        if tag != 0x03 or end != len(body) or not bits or bits[0] != 0:
+            return None
+        raw = bits[1:]
+    except ValueError:
+        return None
+    if expected is not None and len(raw) != expected:
+        return None
+    return raw
+
+
+def _raw_to_spki(raw: bytes, parameter_set: str) -> bytes:
+    oid = _OIDS.get(parameter_set)
+    if oid is None:
+        raise UnsupportedCapability(
+            f"no SubjectPublicKeyInfo object identifier is known for {parameter_set}"
+        )
+    algorithm = _der_tlv(0x30, _der_oid(oid))
+    return _der_tlv(0x30, algorithm + _der_tlv(0x03, b"\x00" + raw))
+
+
+def _pkcs8_to_seed(pem: bytes, expected: int | None) -> bytes | None:
+    """Extract the seed from an OpenSSL PKCS#8 ML-KEM/ML-DSA private key.
+
+    OpenSSL stores the seed as the first OCTET STRING inside the algorithm
+    specific private key structure. Parsing it avoids depending on a particular
+    ``cryptography`` release understanding every parameter set.
+    """
+
+    try:
+        text = pem.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if "-----BEGIN" not in text:
+        return None
+    encoded = "".join(
+        line.strip() for line in text.splitlines() if line.strip() and not line.startswith("-----")
+    )
+    try:
+        der = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        tag, body, end = _der_read(der, 0)
+        if tag != 0x30 or end != len(der):
+            return None
+        tag, _, offset = _der_read(body, 0)  # version
+        if tag != 0x02:
+            return None
+        tag, _, offset = _der_read(body, offset)  # AlgorithmIdentifier
+        if tag != 0x30:
+            return None
+        tag, inner, end = _der_read(body, offset)  # OCTET STRING privateKey
+        if tag != 0x04 or end != len(body):
+            return None
+        tag, inner_body, end = _der_read(inner, 0)
+        if tag != 0x30 or end != len(inner):
+            return None
+        tag, seed, _ = _der_read(inner_body, 0)
+        if tag != 0x04:
+            return None
+    except ValueError:
+        return None
+    if expected is not None and len(seed) != expected:
+        return None
+    return seed
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,23 +504,32 @@ class OpenSSLCLIProvider(Provider):
         return serialization.load_pem_private_key(pem, password=None)
 
     @staticmethod
-    def _public_to_raw(der: bytes) -> bytes | None:
+    def _public_to_raw(der: bytes, parameter_set: str) -> bytes | None:
+        raw = _spki_to_raw(der, _public_size(parameter_set))
+        if raw is not None:
+            return raw
+        from cryptography.exceptions import UnsupportedAlgorithm
         from cryptography.hazmat.primitives import serialization
 
         try:
             key = serialization.load_der_public_key(der)
-            raw = getattr(key, "public_bytes_raw", None)
-            return bytes(raw()) if raw is not None else None
-        except (ValueError, AttributeError):
+            raw_bytes = getattr(key, "public_bytes_raw", None)
+            return bytes(raw_bytes()) if raw_bytes is not None else None
+        except (ValueError, TypeError, AttributeError, UnsupportedAlgorithm):
             return None
 
     @staticmethod
-    def _private_to_raw(pem: bytes) -> bytes | None:
+    def _private_to_raw(pem: bytes, parameter_set: str) -> bytes | None:
+        seed = _pkcs8_to_seed(pem, _seed_size(parameter_set))
+        if seed is not None:
+            return seed
+        from cryptography.exceptions import UnsupportedAlgorithm
+
         try:
             key = OpenSSLCLIProvider._load_private(pem)
-            raw = getattr(key, "private_bytes_raw", None)
-            return bytes(raw()) if raw is not None else None
-        except (ValueError, AttributeError):
+            raw_bytes = getattr(key, "private_bytes_raw", None)
+            return bytes(raw_bytes()) if raw_bytes is not None else None
+        except (ValueError, TypeError, AttributeError, UnsupportedAlgorithm):
             return None
 
     def _require_binary(self) -> None:
@@ -384,22 +560,25 @@ class OpenSSLCLIProvider(Provider):
             )
             private_pem = key_path.read_bytes()
             public_der = public_path.read_bytes()
-        private_raw = self._private_to_raw(private_pem)
-        public_raw = self._public_to_raw(public_der)
+        private_raw = self._private_to_raw(private_pem, parameter)
+        # Keep the PEM private key when this backend cannot rebuild a key from
+        # the raw seed; otherwise the returned pair could not be used for a
+        # later decapsulation or signature.
+        if private_raw is not None and _private_class(parameter) is None:
+            private_raw = None
+        public_raw = self._public_to_raw(public_der, parameter)
         if private_raw is not None and public_raw is not None:
-            return KeyPair(
-                algorithm=family,
-                parameter_set=parameter,
-                public_key=public_raw,
-                private_key=private_raw,
-                encoding="raw",
-            )
+            encoding = "raw"
+        elif private_raw is not None or public_raw is not None:
+            encoding = "mixed"
+        else:
+            encoding = "pem"
         return KeyPair(
             algorithm=family,
             parameter_set=parameter,
-            public_key=public_der,
-            private_key=private_pem,
-            encoding="pem",
+            public_key=public_raw if public_raw is not None else public_der,
+            private_key=private_raw if private_raw is not None else private_pem,
+            encoding=encoding,
         )
 
     def keygen_from_seed(self, algorithm: str, parameter_set: str, seed: bytes) -> KeyPair:
@@ -420,19 +599,36 @@ class OpenSSLCLIProvider(Provider):
             from cryptography.hazmat.primitives.asymmetric import mlkem
 
             cls = getattr(
-                mlkem, f"MLKEM{canonical_parameter_set(parameter_set).split('-')[-1]}PrivateKey"
+                mlkem,
+                f"MLKEM{canonical_parameter_set(parameter_set).split('-')[-1]}PrivateKey",
+                None,
             )
+            if cls is None:
+                raise UnsupportedCapability(
+                    f"the local cryptography build does not expose {parameter_set} private keys"
+                )
         elif family == "ML-DSA":
             from cryptography.hazmat.primitives.asymmetric import mldsa
 
             cls = getattr(
-                mldsa, f"MLDSA{canonical_parameter_set(parameter_set).split('-')[-1]}PrivateKey"
+                mldsa,
+                f"MLDSA{canonical_parameter_set(parameter_set).split('-')[-1]}PrivateKey",
+                None,
             )
+            if cls is None:
+                raise UnsupportedCapability(
+                    f"the local cryptography build does not expose {parameter_set} private keys"
+                )
         else:
             raise UnsupportedCapability(
                 "raw private keys for this algorithm cannot be converted by the OpenSSL provider"
             )
-        key = cls.from_seed_bytes(private_key)
+        try:
+            key = cls.from_seed_bytes(private_key)
+        except (ValueError, TypeError) as exc:
+            raise UnsupportedCapability(
+                f"cannot import raw {parameter_set} private key: {exc}"
+            ) from exc
         path.write_bytes(
             key.private_bytes(
                 serialization.Encoding.PEM,
@@ -444,6 +640,10 @@ class OpenSSLCLIProvider(Provider):
     def _write_public(
         self, path: Path, algorithm: str, parameter_set: str, public_key: bytes
     ) -> None:
+        parameter = canonical_parameter_set(parameter_set)
+        if len(public_key) == _public_size(parameter):
+            path.write_bytes(_raw_to_spki(public_key, parameter))
+            return
         if public_key.startswith((b"-----BEGIN", b"\x30")):
             path.write_bytes(public_key)
             return
@@ -454,19 +654,36 @@ class OpenSSLCLIProvider(Provider):
             from cryptography.hazmat.primitives.asymmetric import mlkem
 
             cls = getattr(
-                mlkem, f"MLKEM{canonical_parameter_set(parameter_set).split('-')[-1]}PublicKey"
+                mlkem,
+                f"MLKEM{canonical_parameter_set(parameter_set).split('-')[-1]}PublicKey",
+                None,
             )
+            if cls is None:
+                raise UnsupportedCapability(
+                    f"the local cryptography build does not expose {parameter_set} public keys"
+                )
         elif family == "ML-DSA":
             from cryptography.hazmat.primitives.asymmetric import mldsa
 
             cls = getattr(
-                mldsa, f"MLDSA{canonical_parameter_set(parameter_set).split('-')[-1]}PublicKey"
+                mldsa,
+                f"MLDSA{canonical_parameter_set(parameter_set).split('-')[-1]}PublicKey",
+                None,
             )
+            if cls is None:
+                raise UnsupportedCapability(
+                    f"the local cryptography build does not expose {parameter_set} public keys"
+                )
         else:
             raise UnsupportedCapability(
                 "raw public keys for this algorithm cannot be converted by the OpenSSL provider"
             )
-        key = cls.from_public_bytes(public_key)
+        try:
+            key = cls.from_public_bytes(public_key)
+        except (ValueError, TypeError) as exc:
+            raise UnsupportedCapability(
+                f"cannot import raw {parameter_set} public key: {exc}"
+            ) from exc
         path.write_bytes(
             key.public_bytes(
                 serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -507,6 +724,11 @@ class OpenSSLCLIProvider(Provider):
         family = canonical_algorithm(algorithm)
         parameter = canonical_parameter_set(parameter_set)
         self.require(family, parameter, Operation.DECAPSULATE)
+        expected = _KEM_SIZES.get(parameter, (None, None, None))[2]
+        if expected is not None and len(ciphertext) != expected:
+            raise ValueError(
+                f"{parameter} ciphertext must be {expected} bytes, got {len(ciphertext)}"
+            )
         with secure_tempdir() as directory:
             private_path = directory / "key.pem"
             ciphertext_path = directory / "ct.bin"
@@ -572,6 +794,8 @@ class OpenSSLCLIProvider(Provider):
         family = canonical_algorithm(algorithm)
         parameter = canonical_parameter_set(parameter_set)
         self.require(family, parameter, Operation.SIGN)
+        if not message:
+            raise UnsupportedCapability("the OpenSSL CLI cannot sign an empty message with -rawin")
         with secure_tempdir() as directory:
             private_path = directory / "key.pem"
             message_path = directory / "message.bin"
@@ -607,10 +831,16 @@ class OpenSSLCLIProvider(Provider):
     ) -> bool:
         self._require_binary()
         if context:
-            return False
+            raise UnsupportedCapability(
+                "the OpenSSL CLI provider does not support ML-DSA context strings"
+            )
         family = canonical_algorithm(algorithm)
         parameter = canonical_parameter_set(parameter_set)
         self.require(family, parameter, Operation.VERIFY)
+        if not message:
+            raise UnsupportedCapability(
+                "the OpenSSL CLI cannot verify an empty message with -rawin"
+            )
         with secure_tempdir() as directory:
             public_path = directory / "pub.der"
             message_path = directory / "message.bin"

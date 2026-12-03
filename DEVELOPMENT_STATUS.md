@@ -2,9 +2,10 @@
 
 **Version:** 0.1.0 (beta)
 **Last verified:** 2026-12-03
-**Reference environment:** Windows, CPython 3.13.0, `cryptography` 49.0.0
-(OpenSSL 4.0.1 backend), Typer 0.27.0, Pydantic 2.9.2, pytest 8.x, Hypothesis
-6.x.
+**Reference environment:** Windows, CPython 3.13.0, `cryptography` 51.0.0
+(OpenSSL 4.1.1 backend), Typer 0.27.0, Pydantic 2.9.2, pytest 8.x, Hypothesis
+6.x. Linux CI parity was re-verified in a `python:3.12-slim` container with
+`cryptography` 51.0.0 and the system OpenSSL CLI 3.5.9.
 
 This file records what is implemented, what was actually executed in the
 reference environment, and what remains limited. It is deliberately more
@@ -16,17 +17,17 @@ conservative than the feature list.
 | --- | --- | --- |
 | 1. Repository, packaging, configuration | Complete | Editable install, `pqc-forge --version`, strict TOML tests |
 | 2. Provider abstraction + `cryptography` | Complete | Probe + round trips for ML-KEM-768/1024, ML-DSA-44/65/87 |
-| 3. Optional OpenSSL / liboqs providers | Implemented, unavailable here | Graceful "not installed / no PQC support" reporting |
+| 3. Optional OpenSSL / liboqs providers | Implemented; OpenSSL verified | Round-trip probe and raw-key interop against OpenSSL CLI 3.5.9 in Linux |
 | 4. Inventory scanner | Complete | Rules, suppression, redaction, limits, custom rules |
 | 5. PQC test lab + ACVP vectors | Complete for available sets | 6 bundled vector files with pinned provenance |
-| 6. Interoperability matrix | Complete | Self-interop 5/5; independence limitation reported |
+| 6. Interoperability matrix | Complete | Self-interop 5/5; cross-provider 20/21 in Linux (one ML-KEM-512 cell unsupported) |
 | 7. Adversarial + fuzzing | Complete (builtin) | Deterministic suite and seeded fuzz, no findings |
 | 8. Benchmarking | Complete | Statistics, outliers, environment metadata |
 | 9. TLS / hybrid analyzer | Complete (authorization-gated) | Certificate parsing + local/authorized probing |
 | 10. Migration assessment | Complete | Policy-driven, qualitative rubric |
 | 11. Reporting + storage | Complete | JSON/HTML/SARIF/CSV/terminal, schemas, SQLite |
 | 12. CLI | Complete | All subcommands help-checked and exercised |
-| 13. Tests | 172 passed, 2 skipped | Unit, integration, security, property, fixtures |
+| 13. Tests | 187 passed on Linux; 185 passed, 2 skipped on Windows | Unit, integration, security, property, fixtures |
 | 14. Docs, examples, CI, Docker | Complete | README, docs set, examples, workflows, Dockerfile |
 
 Test count reflects the suite at the time of writing; re-run `python -m pytest`
@@ -47,6 +48,12 @@ for the current number.
 - Inventory scanning of this repository and `examples/sample-project`.
 - Interoperability self-matrix (5/5 cells), with an explicit
   "self-interop, not independent" limitation.
+- Linux container validation with OpenSSL CLI 3.5.9:
+  - the provider probe round-trips ML-KEM-512/768/1024 and ML-DSA-44/65/87;
+  - the cross-provider matrix reports 20 passed, 1 unsupported (ML-KEM-512
+    cross-provider), 0 failed, 0 errors;
+  - functional ML-KEM and ML-DSA runs report 0 failed and 0 errors, with
+    OpenSSL-specific empty-message and context cases reported unsupported.
 - Deterministic adversarial suites for ML-KEM and ML-DSA with no findings.
 - Seeded fuzzing with reproducible artifact hashes.
 - Benchmarks for ML-KEM and ML-DSA with IQR outlier handling.
@@ -61,13 +68,13 @@ for the current number.
 | --- | --- | --- |
 | ML-KEM-512 | Not exposed by the reference `cryptography` build | Reported unsupported |
 | SLH-DSA | Not exposed by the reference `cryptography` build | Reported unsupported |
-| OpenSSL CLI provider | No PQC-capable `openssl` binary in this environment | Provider unavailable with error detail |
+| OpenSSL CLI provider on Windows | No PQC-capable `openssl` binary on the reference host | Provider unavailable with error detail; verified separately in Linux |
 | liboqs provider | `oqs` not installed | Provider unavailable with error detail |
 | Atheris engine | Not installed; Linux-only | Command returns exit code 4 with guidance |
 | Full ACVP `dk` decapsulation | Backend uses seed-form private keys | Cases skipped as unsupported |
 | Symlink safety tests | Windows without Developer Mode/elevation | Tests skip; code path present |
 | macOS | Not exercised in the reference environment | Code paths are platform-neutral |
-| Docker build | Not executed here | Dockerfile provided; CI builds it is a follow-up |
+| Docker image | Built and smoke-tested manually; not part of CI | `docker build` and `lab kat` in the image succeeded |
 
 ## Known gaps and follow-ups
 
@@ -97,8 +104,8 @@ python -m ruff format --check src tests tools benchmarks
 python -m mypy src/pqc_forge
 ```
 
-The repository is not a git repository in the authoring environment; files are
-provided uncommitted. Initialize git before publishing.
+The suite is run on Windows and Linux in CI. Windows skips the two symlink
+tests when Developer Mode or elevation is unavailable; Linux runs them.
 
 ## Roadmap toward 1.0
 

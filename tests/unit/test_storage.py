@@ -33,9 +33,10 @@ def test_store_rejects_private_key_material(
 ) -> None:
     report = scan_project(sample_project, config)
     assert report.findings
-    report.findings[0].evidence = (
+    private_key_marker = (
         "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"
     )
+    report.findings[0].evidence = private_key_marker
     with (
         ResultStore(tmp_path / "results.sqlite3") as store,
         pytest.raises(StorageError, match="private-key"),

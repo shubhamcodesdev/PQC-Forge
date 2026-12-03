@@ -6,6 +6,31 @@ All notable changes to PQC-Forge are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Require `cryptography>=50.0` to address PYSEC-2026-3552 / CVE-2026-69247
+  (PKCS#7 EnvelopedData Bleichenbacher oracle). The reference environment was
+  re-verified with `cryptography` 51.0.0 / OpenSSL 4.1.1.
+- Pin the development formatter to `ruff==0.17.6` so CI formatting is
+  reproducible.
+
+### Fixed
+
+- OpenSSL CLI provider now returns raw public keys and seeds whenever the
+  backend can reconstruct the private key, instead of leaking DER/PEM
+  containers into functional size checks and interoperability cells. DER
+  parsing and SubjectPublicKeyInfo reconstruction also work for ML-KEM-512,
+  which the reference `cryptography` build does not expose; that parameter set
+  keeps a PEM private key so self round-trips still work.
+- OpenSSL CLI decapsulation rejects ciphertexts whose length does not match
+  the parameter set with a clean `ValueError` instead of a provider error.
+- OpenSSL CLI signing and verification report empty ML-DSA messages as
+  unsupported rather than erroring, because `pkeyutl -rawin` cannot allocate a
+  zero-length buffer.
+- Interoperability and KAT integration tests now assert no failures or errors
+  and tolerate honestly unsupported combinations instead of assuming every
+  advertised provider implements every operation.
+
 ### Planned
 
 - Additional independent providers in CI so interoperability is meaningful.

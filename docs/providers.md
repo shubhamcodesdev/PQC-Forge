@@ -52,7 +52,7 @@ Verified in the reference environment:
 | ML-KEM-512 | — | Exposed only if the backend provides it. |
 | SLH-DSA | — | Exposed only if the backend provides it. |
 
-`cryptography` 49.0.0 with OpenSSL 4.0.1 was used to verify the supported sets.
+`cryptography` 51.0.0 with OpenSSL 4.1.1 was used to verify the supported sets.
 Different builds may expose different capabilities; run `pqc-forge providers
 probe cryptography` to see yours.
 
