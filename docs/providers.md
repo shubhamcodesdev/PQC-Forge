@@ -68,6 +68,15 @@ or `PATH` and performs a real command-line round trip before advertising
 support. If the binary is missing or lacks the algorithm, the provider is
 reported unavailable with the observed error.
 
+OpenSSL emits SubjectPublicKeyInfo and PKCS#8 containers. The provider parses
+them into raw public keys and seeds whenever the local `cryptography` backend
+can rebuild the private key, so cross-provider cells can compare like with
+like. ML-KEM-512, which the reference `cryptography` build does not expose,
+keeps an OpenSSL PEM private key so self round-trips still work; its encoding is
+reported as `mixed`. The CLI also cannot sign or verify empty messages with
+`-rawin`, and it does not support ML-DSA context strings; both cases are
+reported as unsupported.
+
 ## liboqs provider
 
 Optional (`liboqs-python`). Projects liboqs mechanisms into the same interface

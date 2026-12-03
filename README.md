@@ -126,7 +126,7 @@ See [Security](SECURITY.md) and [Threat model](docs/threat-model.md).
 | Component | Status in this repository |
 | --- | --- |
 | `cryptography` provider | Verified for ML-KEM-768/1024 and ML-DSA-44/65/87 |
-| ML-KEM-512 | Detected only if the backend exposes it; not available in the current `cryptography` build |
+| ML-KEM-512 | Not available in the current `cryptography` build; the OpenSSL CLI provider exposes it when the binary supports it |
 | SLH-DSA | Detected only if the backend exposes it; not available in the current `cryptography` build |
 | OpenSSL CLI provider | Implemented, round-trip probed; requires OpenSSL 3.5+ with PQC support |
 | liboqs provider | Implemented, optional; marked as a research provider, not validated |
