@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Test and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# PQC-Forge local output
+pqc-forge-output/
+fuzz-corpus/
+*.sqlite3
+*.sqlite3-journal
+
+# Reports and schemas generated locally
+*.sarif
+pqc-forge-*.json
+pqc-forge-*.html
+pqc-forge-*.csv
+schemas/
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets and keys (defence in depth; these should never be committed)
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore

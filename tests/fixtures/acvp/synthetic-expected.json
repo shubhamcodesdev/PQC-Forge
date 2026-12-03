@@ -1,0 +1,19 @@
+{
+  "_comment": "SYNTHETIC FORMAT FIXTURE ONLY - NOT A CRYPTOGRAPHIC TEST VECTOR.",
+  "vsId": 0,
+  "algorithm": "ML-KEM",
+  "mode": "keyGen",
+  "revision": "FIPS203",
+  "testGroups": [
+    {
+      "tgId": 1,
+      "tests": [
+        {
+          "tcId": 1,
+          "ek": "00",
+          "dk": "00"
+        }
+      ]
+    }
+  ]
+}

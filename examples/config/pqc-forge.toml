@@ -1,0 +1,70 @@
+# Conservative starter configuration for PQC-Forge.
+# Only overridden keys are shown; omitted sections use built-in defaults.
+
+schema_version = 1
+
+[general]
+log_level = "INFO"
+log_format = "text"
+offline = true
+color = true
+max_workers = 4
+
+[scan]
+max_file_size_bytes = 1048576
+max_files = 20000
+follow_symlinks = false
+include_hidden = false
+min_confidence = 0.35
+
+[providers]
+enabled = ["cryptography", "openssl", "liboqs"]
+probe_timeout_seconds = 10.0
+load_entry_points = true
+
+[lab]
+run_kat = true
+run_functional = true
+run_negative = true
+max_negative_cases = 32
+
+[interop]
+include_self_interop = true
+timeout_seconds = 30.0
+algorithms = ["ml-kem", "ml-dsa"]
+
+[benchmark]
+warmup_iterations = 10
+trials = 50
+timeout_seconds = 60.0
+measure_memory = true
+outlier_method = "iqr"
+iqr_multiplier = 1.5
+
+[adversarial]
+max_iterations = 1000
+timeout_seconds = 5.0
+max_input_size_bytes = 65536
+seed = 0
+corpus_dir = "fuzz-corpus"
+use_atheris = true
+
+[tls]
+timeout_seconds = 10.0
+allow_external = false
+require_authorization = true
+max_certificate_chain = 10
+server_name_indication = true
+
+[reporting]
+default_format = "terminal"
+include_evidence = true
+redact_secrets = true
+max_evidence_chars = 240
+
+[migration]
+require_pqc_for_public_key = false
+include_dependency_readiness = true
+
+[storage]
+enabled = true

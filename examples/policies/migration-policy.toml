@@ -1,0 +1,17 @@
+schema_version = 1
+name = "example-strict"
+description = "Example policy: remove classical public-key usage and require PQC evidence."
+
+forbidden_algorithms = ["RSA", "ECDSA", "Ed25519"]
+required_algorithms = ["ML-KEM", "ML-DSA"]
+
+require_pqc_for_public_key = true
+minimum_confidence = 0.35
+ignore_contexts = ["documentation"]
+
+# Optional rubric overrides. Keys are finding categories or rule IDs.
+[severity_overrides]
+"classical-public-key" = "critical"
+
+[priority_overrides]
+"classical-public-key" = "P0"

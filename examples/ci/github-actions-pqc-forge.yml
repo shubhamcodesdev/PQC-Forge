@@ -1,0 +1,49 @@
+# Example GitHub Actions job for PQC-Forge.
+# Copy this into .github/workflows/ in your own repository.
+
+name: pqc-assurance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PQC-Forge
+        run: python -m pip install pqc-forge
+
+      - name: Environment check
+        run: pqc-forge doctor --json
+
+      - name: Inventory (SARIF)
+        run: |
+          pqc-forge scan . --format sarif --output pqc-forge.sarif --no-save
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: pqc-forge.sarif
+
+      - name: Migration gate
+        run: |
+          pqc-forge migrate assess . \
+            --policy .github/pqc-policy.toml \
+            --fail-on critical \
+            --format json \
+            --output pqc-migration.json \
+            --no-save
+
+      - name: PQC known-answer smoke test
+        run: pqc-forge lab kat -a ml-kem --no-save

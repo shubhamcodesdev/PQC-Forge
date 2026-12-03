@@ -1,0 +1,11 @@
+schema_version = 1
+minimum_confidence = 0.35
+
+# Algorithms that must not appear in new or migrated code paths.
+forbidden_algorithms = ["RSA", "ECDSA"]
+
+# Algorithms the organisation expects to see as it migrates.
+required_algorithms = ["ML-KEM", "ML-DSA"]
+
+# Require evidence of a post-quantum plan for public-key operations.
+require_pqc_for_public_key = true

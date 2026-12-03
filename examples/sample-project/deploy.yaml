@@ -1,0 +1,17 @@
+name: sample-deploy
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign release metadata
+        run: |
+          openssl dgst -sha256 -sign release-rsa.key -out release.sig release.json
+          openssl dgst -sha256 -verify release-rsa.pub -signature release.sig release.json
+      - name: Upload
+        run: ./deploy.sh

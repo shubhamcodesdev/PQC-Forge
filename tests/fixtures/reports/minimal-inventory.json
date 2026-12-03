@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0",
+  "report_type": "inventory",
+  "tool": {
+    "name": "pqc-forge",
+    "version": "0.1.0"
+  },
+  "timestamp": "2026-01-01T00:00:00Z",
+  "platform": {
+    "os": "fixture",
+    "python_version": "3.11"
+  },
+  "target": "fixtures/example-project",
+  "config": {
+    "scan": {
+      "follow_symlinks": false
+    }
+  },
+  "findings": [
+    {
+      "id": "PF-0000000000000000",
+      "rule_id": "classical.rsa.generic",
+      "file": "app.py",
+      "line": 4,
+      "column": 12,
+      "algorithm": "RSA",
+      "family": "rsa",
+      "algorithm_class": "public-key-encryption",
+      "quantum_risk": "vulnerable-shor",
+      "context": "source",
+      "language": "python",
+      "confidence": 0.8,
+      "evidence": "RSA",
+      "suppressed": false,
+      "suppression_reason": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files_scanned": 1,
+    "files_skipped": 0,
+    "findings_total": 1,
+    "findings_active": 1,
+    "findings_suppressed": 0,
+    "by_algorithm": {
+      "RSA": 1
+    },
+    "by_family": {
+      "rsa": 1
+    },
+    "by_risk": {
+      "vulnerable-shor": 1
+    },
+    "by_context": {
+      "source": 1
+    },
+    "by_confidence": {
+      "high": 1
+    },
+    "pqc_references": 0,
+    "classical_references": 1,
+    "hybrid_references": 0
+  },
+  "skipped": [],
+  "limitations": [
+    "Fixture report used only to validate rendering and schema handling."
+  ],
+  "errors": []
+}

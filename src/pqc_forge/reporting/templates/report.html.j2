@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PQC-Forge {{ data.get('report_type', 'report') }} report</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --surface: #ffffff;
+    --ink: #17202a;
+    --muted: #5b6b7b;
+    --line: #dde3ea;
+    --accent: #0b5cad;
+    --accent-soft: #e8f1fb;
+    --danger: #a61b1b;
+    --warn: #8a5a00;
+    --ok: #17663a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px;
+    background: var(--bg); color: var(--ink);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  header { border-bottom: 3px solid var(--accent); padding-bottom: 16px; margin-bottom: 24px; }
+  h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: -0.02em; }
+  h2 { margin: 32px 0 12px; font-size: 20px; }
+  h3 { margin: 20px 0 8px; font-size: 16px; }
+  .sub { color: var(--muted); }
+  .badge {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .card .v { font-size: 22px; font-weight: 700; margin-top: 2px; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #eef2f6; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  tr:last-child td { border-bottom: none; }
+  td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.passed, .pill.low, .pill.info { background: #e7f6ee; color: var(--ok); }
+  .pill.failed, .pill.critical, .pill.high { background: #fdecec; color: var(--danger); }
+  .pill.skipped, .pill.unsupported, .pill.medium { background: #fff5e0; color: var(--warn); }
+  .pill.error { background: #f3e8ff; color: #6b21a8; }
+  .muted { color: var(--muted); }
+  ul { margin: 8px 0 0 20px; padding: 0; }
+  li { margin: 4px 0; }
+  .notice {
+    border-left: 4px solid var(--accent); background: var(--accent-soft);
+    padding: 12px 16px; border-radius: 6px; margin: 16px 0;
+  }
+  footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  @media print { body { background: white; padding: 0; } .card, table { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="badge">{{ data.get('report_type', 'report') }}</div>
+  <h1>PQC-Forge Report</h1>
+  <div class="sub">
+    Post-Quantum Cryptography Engineering &amp; Assurance Platform
+    &middot; schema {{ data.get('schema_version', 'unknown') }}
+    &middot; {{ data.get('timestamp', '') }}
+  </div>
+</header>
+
+<div class="notice">
+  PQC-Forge produces evidence-backed engineering results. It does not certify cryptographic
+  modules, assert FIPS 140 validation, or prove that a deployment is secure or quantum-safe.
+  Review the limitations and evidence references before making decisions.
+</div>
+
+<h2>Execution metadata</h2>
+<div class="grid">
+  <div class="card"><div class="k">Tool version</div><div class="v mono">{{ data.get('tool', {}).get('version', '') }}</div></div>
+  <div class="card"><div class="k">Timestamp (UTC)</div><div class="v mono">{{ data.get('timestamp', '') }}</div></div>
+  <div class="card"><div class="k">Operating system</div><div class="v mono">{{ data.get('platform', {}).get('os', '') }} {{ data.get('platform', {}).get('os_release', '') }}</div></div>
+  <div class="card"><div class="k">Python</div><div class="v mono">{{ data.get('platform', {}).get('python_version', '') }}</div></div>
+  {% if data.get('provider') %}<div class="card"><div class="k">Provider</div><div class="v mono">{{ data.get('provider') }}</div></div>{% endif %}
+  {% if data.get('target') %}<div class="card"><div class="k">Target</div><div class="v mono">{{ data.get('target') }}</div></div>{% endif %}
+</div>
+
+{% if data.get('summary') %}
+<h2>Summary</h2>
+<div class="grid">
+  {% for key, value in data.get('summary', {}).items() %}
+    {% if value is mapping %}
+      {% for subkey, subvalue in value.items() %}
+      <div class="card"><div class="k">{{ key }} / {{ subkey }}</div><div class="v mono">{{ subvalue }}</div></div>
+      {% endfor %}
+    {% else %}
+      <div class="card"><div class="k">{{ key }}</div><div class="v mono">{{ value }}</div></div>
+    {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if data.get('readiness') %}
+<h2>Migration readiness</h2>
+<div class="grid">
+  <div class="card"><div class="k">Level</div><div class="v mono">{{ data.get('readiness', {}).get('level', '') }}</div></div>
+  {% for key, value in data.get('readiness', {}).get('counts', {}).items() %}
+    <div class="card"><div class="k">{{ key }}</div><div class="v mono">{{ value }}</div></div>
+  {% endfor %}
+</div>
+<p class="muted">{{ data.get('readiness', {}).get('rationale', '') }}</p>
+<p class="muted">{{ data.get('readiness', {}).get('note', '') }}</p>
+{% endif %}
+
+{% if data.get('findings') %}
+<h2>Findings</h2>
+<table>
+  <thead><tr>
+    <th>ID</th><th>Title / algorithm</th><th>Severity / risk</th><th>Priority</th><th>Confidence</th><th>Evidence</th>
+  </tr></thead>
+  <tbody>
+  {% for finding in data.get('findings', []) %}
+    <tr>
+      <td class="mono">{{ finding.get('id', '') }}</td>
+      <td>
+        <strong>{{ finding.get('title', finding.get('algorithm', '')) }}</strong>
+        {% if finding.get('category') %}<div class="muted">{{ finding.get('category') }}</div>{% endif %}
+        {% if finding.get('rule_id') %}<div class="mono muted">{{ finding.get('rule_id') }}</div>{% endif %}
+        {% if finding.get('recommendation') %}<div class="muted">{{ finding.get('recommendation') }}</div>{% endif %}
+      </td>
+      <td><span class="pill {{ finding.get('severity', finding.get('quantum_risk', '')).lower() }}">{{ finding.get('severity', finding.get('quantum_risk', '')) }}</span></td>
+      <td>{{ finding.get('priority', '') }}</td>
+      <td>{{ finding.get('confidence', '') }}</td>
+      <td class="mono">
+        {% if finding.get('file') %}{{ finding.get('file') }}:{{ finding.get('line') }}<br>{% endif %}
+        {% if finding.get('evidence') %}{{ finding.get('evidence') }}{% endif %}
+        {% if finding.get('evidence_refs') %}{{ finding.get('evidence_refs') | join(', ') }}{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if data.get('results') %}
+<h2>Results</h2>
+<table>
+  <thead><tr>
+    <th>Name</th><th>Algorithm</th><th>Parameter set</th><th>Operation</th><th>Status</th><th>Value</th><th>Detail</th>
+  </tr></thead>
+  <tbody>
+  {% for result in data.get('results', []) %}
+    <tr>
+      <td class="mono">{{ result.get('name', result.get('id', '')) }}</td>
+      <td>{{ result.get('algorithm', '') }}</td>
+      <td class="mono">{{ result.get('parameter_set', '') }}</td>
+      <td>{{ result.get('operation', '') }}</td>
+      <td><span class="pill {{ result.get('status', '').lower() }}">{{ result.get('status', '') }}</span></td>
+      <td class="mono">
+        {% if result.get('stats') %}
+          median {{ '%.4f'|format(result.get('stats', {}).get('median', 0)) }} ms,
+          p95 {{ '%.4f'|format(result.get('stats', {}).get('p95', 0)) }} ms,
+          n={{ result.get('stats', {}).get('count', 0) }}
+        {% elif result.get('duration_ms') is not none %}
+          {{ '%.4f'|format(result.get('duration_ms', 0)) }} ms
+        {% endif %}
+      </td>
+      <td class="muted">{{ result.get('message', result.get('detail', result.get('notes', ''))) }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if data.get('cells') %}
+<h2>Interoperability matrix</h2>
+<table>
+  <thead><tr><th>Parameter set</th><th>Operation</th><th>Producer</th><th>Consumer</th><th>Status</th><th>Detail</th><th>Duration (ms)</th></tr></thead>
+  <tbody>
+  {% for cell in data.get('cells', []) %}
+    <tr>
+      <td class="mono">{{ cell.get('parameter_set', '') }}</td>
+      <td>{{ cell.get('operation', '') }}</td>
+      <td>{{ cell.get('producer', '') }}</td>
+      <td>{{ cell.get('consumer', '') }}</td>
+      <td><span class="pill {{ cell.get('status', '').lower() }}">{{ cell.get('status', '') }}</span></td>
+      <td class="muted">{{ cell.get('detail', '') }}</td>
+      <td class="mono">{{ '%.4f'|format(cell.get('duration_ms', 0)) }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if data.get('cases') %}
+<h2>Test cases</h2>
+<table>
+  <thead><tr><th>ID</th><th>Name</th><th>Input class</th><th>Outcome</th><th>Accepted</th><th>Detail</th><th>Artifact SHA-256</th></tr></thead>
+  <tbody>
+  {% for case in data.get('cases', []) %}
+    <tr>
+      <td class="mono">{{ case.get('id', '') }}</td>
+      <td>{{ case.get('name', '') }}</td>
+      <td>{{ case.get('input_class', '') }}</td>
+      <td><span class="pill {{ case.get('outcome', '').lower() }}">{{ case.get('outcome', '') }}</span></td>
+      <td>{{ case.get('accepted', '') }}</td>
+      <td class="muted">{{ case.get('message', '') }}</td>
+      <td class="mono">{{ case.get('artifact_sha256', '') }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if data.get('certificate') %}
+<h2>Certificate</h2>
+<div class="grid">
+  {% for key, value in data.get('certificate', {}).items() %}
+    <div class="card"><div class="k">{{ key }}</div><div class="v mono">{{ value }}</div></div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if data.get('provenance') %}
+<h2>Test-vector provenance</h2>
+<table>
+  <thead><tr><th>Name</th><th>Source</th><th>Revision</th><th>URL</th><th>SHA-256 notes</th></tr></thead>
+  <tbody>
+  {% for item in data.get('provenance', []) %}
+    <tr>
+      <td>{{ item.get('name', '') }}</td>
+      <td>{{ item.get('source', '') }}</td>
+      <td class="mono">{{ item.get('revision', '') }}</td>
+      <td class="mono">{{ item.get('url', '') }}</td>
+      <td class="mono">{{ item.get('notes', '') }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if data.get('limitations') %}
+<h2>Limitations</h2>
+<ul>{% for limitation in data.get('limitations', []) %}<li>{{ limitation }}</li>{% endfor %}</ul>
+{% endif %}
+
+{% if data.get('errors') %}
+<h2>Errors</h2>
+<ul>{% for error in data.get('errors', []) %}<li>{{ error }}</li>{% endfor %}</ul>
+{% endif %}
+
+<footer>
+  Generated by PQC-Forge {{ data.get('tool', {}).get('version', '') }}.
+  Results are reproducible only with the recorded environment, provider build, configuration, and inputs.
+  This report is not a certification, audit opinion, or guarantee of cryptographic security.
+</footer>
+</div>
+</body>
+</html>

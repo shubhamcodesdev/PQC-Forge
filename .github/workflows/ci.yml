@@ -1,0 +1,62 @@
+# GitHub Actions CI for PQC-Forge.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Lint
+        run: python -m ruff check src tests tools benchmarks
+      - name: Format check
+        run: python -m ruff format --check src tests tools benchmarks
+      - name: Type check
+        run: python -m mypy src/pqc_forge
+      - name: Test
+        run: python -m pytest -q
+      - name: CLI smoke test
+        run: |
+          python -m pqc_forge.cli --version
+          python -m pqc_forge.cli doctor --json
+          python -m pqc_forge.cli lab kat -a ml-kem --no-save
+          python -m pqc_forge.cli scan examples/sample-project --no-save
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Test with coverage
+        run: python -m pytest --cov=pqc_forge --cov-report=term-missing
