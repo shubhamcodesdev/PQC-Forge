@@ -4,8 +4,24 @@ from __future__ import annotations
 
 from pqc_forge.config import ForgeConfig
 from pqc_forge.interop import run_interop
-from pqc_forge.models import Operation
+from pqc_forge.interop.matrix import classify_provider_independence
+from pqc_forge.models import Operation, ProviderIndependence
 from pqc_forge.providers import ProviderRegistry
+
+
+def test_provider_independence_classification() -> None:
+    independence, detail = classify_provider_independence("cryptography", "openssl")
+    assert independence is ProviderIndependence.SHARED_BACKEND
+    assert "OpenSSL" in detail
+
+    independence, _ = classify_provider_independence("liboqs", "cryptography")
+    assert independence is ProviderIndependence.INDEPENDENT
+
+    independence, _ = classify_provider_independence("openssl", "openssl")
+    assert independence is ProviderIndependence.SELF
+
+    independence, _ = classify_provider_independence("plugin-a", "plugin-b")
+    assert independence is ProviderIndependence.UNKNOWN
 
 
 def test_interop_matrix_has_no_failures(registry: ProviderRegistry, config: ForgeConfig) -> None:
@@ -20,6 +36,17 @@ def test_interop_matrix_has_no_failures(registry: ProviderRegistry, config: Forg
     assert report.providers
     assert any(cell.status.value == "passed" for cell in report.cells)
     assert any("not independent validation" in limitation for limitation in report.limitations)
+    assert report.independence["claim"] in {
+        ProviderIndependence.INDEPENDENT.value,
+        ProviderIndependence.SHARED_BACKEND.value,
+        ProviderIndependence.SELF.value,
+    }
+    assert (
+        report.summary.independent_passed
+        + report.summary.shared_backend_passed
+        + (report.summary.self_passed)
+        == report.summary.passed
+    )
 
 
 def test_interop_restricts_parameter_sets(registry: ProviderRegistry, config: ForgeConfig) -> None:

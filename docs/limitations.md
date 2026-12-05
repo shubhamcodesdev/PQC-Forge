@@ -38,6 +38,14 @@ relevant to each run.
 - Passing KATs does not prove side-channel resistance, constant-time behavior,
   memory safety, or FIPS validation.
 - A skipped case is an open question, not a pass.
+- Untrusted vector operations run in a separate worker process by default
+  (`lab.process_isolation = true`) when the provider can be reconstructed by
+  name. A timeout or crash kills the worker process tree and the next case
+  starts a fresh worker. The worker is a fault-containment mechanism, not a
+  security sandbox.
+- If process isolation is disabled or unavailable, KAT operations fall back to
+  a worker-thread timeout. That timeout cannot forcibly terminate a stuck native
+  call, and the report records the fallback.
 
 ## Inventory scanning
 
@@ -52,7 +60,9 @@ relevant to each run.
   production".
 - Suppression comments can hide real usage if misused. Suppressions are counted
   and reasoned but not otherwise verified.
-- Symlinks are not followed by default. Hard links and mounts are not detected.
+- Symlinks are not followed by default. When `scan.follow_symlinks` is enabled,
+  symlinked directories are resolved, refused if they escape the scan root, and
+  cycle-checked. Hard links and mounts are not detected.
 - Secret redaction is pattern-based. Novel or encoded secrets may evade it.
   Review reports before sharing.
 
@@ -61,9 +71,14 @@ relevant to each run.
 - With only one provider, the matrix is self-interoperability. It verifies
   internal round trips and negative cases, not independent implementation
   agreement.
+- `cryptography` and the OpenSSL CLI provider share OpenSSL libcrypto, and the
+  OpenSSL CLI provider uses `cryptography` to expand raw FIPS 203/204 private
+  seeds. Their cells are labelled `shared-backend`, not `independent`.
 - Two providers agreeing is evidence, not proof of correctness.
 - Provider-specific key encodings can prevent cross-provider tests; those cells
   are reported as unsupported/skipped.
+- Interoperability cells use a worker-thread timeout. A stuck native call
+  cannot be forcibly terminated and may leave the process contaminated.
 
 ## Adversarial testing and fuzzing
 
@@ -71,8 +86,13 @@ relevant to each run.
   fuzzer.
 - It exercises local in-process calls only. It does not test remote services,
   network stacks, or hardware.
-- Timeouts in Python threads cannot forcibly stop a stuck call; the process may
-  remain contaminated after a timeout.
+- Malformed operations run in a separate worker process by default. A timeout or
+  crash kills the worker process tree and the next operation starts a fresh
+  worker. The worker is a fault-containment mechanism, not a security sandbox,
+  and the first call pays process-startup overhead.
+- If process isolation is disabled or the provider cannot be reconstructed by
+  name, the harness falls back to a worker thread and records that limitation.
+  A thread timeout may leave a stuck native call running.
 - Absence of findings in a short campaign is weak evidence. Increase iterations
   and use Atheris where appropriate, while understanding its limits.
 - The tool does not perform side-channel, fault-injection, or physical testing.
@@ -82,10 +102,17 @@ relevant to each run.
 - The inspector parses the leaf certificate. It does not build or validate a
   full trust chain, perform revocation checks, or replicate browser hostname
   verification.
-- It requests a single connection. The negotiated group/cipher is what that
-  server chose for that connection, not a complete policy enumeration.
+- Python's `ssl` module does not expose the negotiated key-exchange group.
+  Group detection uses a separate local OpenSSL `s_client` connection. When no
+  OpenSSL binary is available, the negotiated group and hybrid/PQC
+  classification are null rather than inferred.
+- Supported groups come from isolated single-group `s_client` handshakes. A
+  supported group is not evidence that the default or application connection
+  negotiated it.
+- The negotiated group is observed on a separate handshake and may differ from
+  the Python handshake under load balancing or connection-specific policy.
 - Hybrid/PQC classification is based on the negotiated group name. New or
-  vendor-specific names may be classified conservatively.
+  vendor-specific names may be classified conservatively as unknown.
 - External inspection requires explicit configuration and authorization. The
   flag is an attestation by the operator, not proof of authorization.
 - Results can change with server configuration, load balancers, SNI, and
@@ -115,6 +142,14 @@ relevant to each run.
 - Reports may contain file paths and redacted evidence; treat them as
   potentially sensitive.
 - HTML reports intentionally contain no scripts. They are static documents.
+- CSV cells that begin with a spreadsheet formula marker are prefixed with a
+  single quote so that evidence from untrusted repositories is not evaluated
+  as a formula. This is defense in depth, not a substitute for opening reports
+  in a controlled viewer.
+- Terminal output strips C0/C1 control characters and escapes Rich markup in
+  untrusted values, but report files may still contain hostile text. Review
+  them before sharing.
+- Report writers refuse existing, dangling, and in-tree symlink targets.
 - SARIF support is limited to inventory and migration reports.
 - Schema validation catches structural errors, not semantic mistakes in a
   provider or scanner.

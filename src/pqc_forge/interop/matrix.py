@@ -15,13 +15,56 @@ from itertools import product
 from ..config import ForgeConfig
 from ..errors import ForgeError, OperationTimeout, UnsupportedCapability
 from ..logging import get_logger
-from ..models import InteropCell, InteropReport, InteropSummary, Operation, TestStatus
+from ..models import (
+    InteropCell,
+    InteropReport,
+    InteropSummary,
+    Operation,
+    ProviderIndependence,
+    TestStatus,
+)
 from ..providers.base import Provider, canonical_algorithm, canonical_parameter_set
 from ..providers.registry import ProviderRegistry
 from ..util.platform import platform_info, tool_metadata, utc_now_iso
 from ..util.timing import run_with_timeout
 
 log = get_logger("interop.matrix")
+
+_OPENSSL_BACKED_PROVIDERS = frozenset({"cryptography", "openssl"})
+
+
+def classify_provider_independence(
+    producer: str, consumer: str
+) -> tuple[ProviderIndependence, str]:
+    """Classify whether a provider pair exercises independent implementations.
+
+    ``cryptography`` uses OpenSSL through its bindings, and the OpenSSL CLI
+    provider also relies on ``cryptography`` for some key-container conversion
+    fallbacks. A ``cryptography`` <-> ``openssl`` cell therefore shares an
+    implementation lineage and must not be described as independent.
+    """
+    if producer == consumer:
+        return (
+            ProviderIndependence.SELF,
+            "the same provider produced and consumed the artifact; this is a round-trip check",
+        )
+    pair = {producer, consumer}
+    if pair == _OPENSSL_BACKED_PROVIDERS:
+        return (
+            ProviderIndependence.SHARED_BACKEND,
+            "both providers use OpenSSL libcrypto; the OpenSSL CLI provider also shares "
+            "cryptography key-conversion fallbacks, so agreement is not independent validation",
+        )
+    if "liboqs" in pair and pair & _OPENSSL_BACKED_PROVIDERS:
+        return (
+            ProviderIndependence.INDEPENDENT,
+            "liboqs supplies a separate PQC implementation from the OpenSSL-backed provider; "
+            "shared utility or hash dependencies may still exist",
+        )
+    return (
+        ProviderIndependence.UNKNOWN,
+        "the implementation relationship between these providers is not established",
+    )
 
 
 def _cell(
@@ -33,6 +76,8 @@ def _cell(
     status: TestStatus,
     detail: str,
     duration_ms: float,
+    independence: ProviderIndependence = ProviderIndependence.UNKNOWN,
+    independence_detail: str = "",
 ) -> InteropCell:
     return InteropCell(
         algorithm=algorithm,
@@ -43,6 +88,8 @@ def _cell(
         status=status,
         detail=detail,
         duration_ms=duration_ms,
+        independence=independence,
+        independence_detail=independence_detail,
     )
 
 
@@ -100,6 +147,7 @@ def _run_pair(
         log.debug("interop pair failed: %s", type(exc).__name__)
         status, detail = TestStatus.ERROR, f"{type(exc).__name__}: {exc}"
     duration_ms = (time.perf_counter_ns() - start) / 1_000_000
+    independence, independence_detail = classify_provider_independence(producer.name, consumer.name)
     return _cell(
         family,
         parameter_set,
@@ -109,6 +157,8 @@ def _run_pair(
         status,
         detail,
         duration_ms,
+        independence,
+        independence_detail,
     )
 
 
@@ -189,6 +239,12 @@ def run_interop(
     for cell in cells:
         if cell.status is TestStatus.PASSED:
             summary.passed += 1
+            if cell.independence is ProviderIndependence.INDEPENDENT:
+                summary.independent_passed += 1
+            elif cell.independence is ProviderIndependence.SHARED_BACKEND:
+                summary.shared_backend_passed += 1
+            elif cell.independence is ProviderIndependence.SELF:
+                summary.self_passed += 1
         elif cell.status is TestStatus.FAILED:
             summary.failed += 1
         elif cell.status is TestStatus.SKIPPED:
@@ -197,11 +253,50 @@ def run_interop(
             summary.unsupported += 1
         else:
             summary.errors += 1
+
+    if summary.independent_passed:
+        claim = ProviderIndependence.INDEPENDENT.value
+        statement = (
+            "At least one passing cell used providers with separate PQC implementations. "
+            "Agreement is evidence, not proof of correctness."
+        )
+    elif summary.shared_backend_passed:
+        claim = ProviderIndependence.SHARED_BACKEND.value
+        statement = (
+            "Passing cross-provider cells share the OpenSSL libcrypto backend (and the OpenSSL "
+            "CLI provider also shares cryptography key-conversion fallbacks). These results are "
+            "not independent implementation validation."
+        )
+    elif summary.self_passed:
+        claim = ProviderIndependence.SELF.value
+        statement = (
+            "Only self-interoperability passed. This is a round-trip consistency check, not "
+            "independent validation."
+        )
+    else:
+        claim = "none"
+        statement = "No passing interoperability cells were observed."
+
+    independence = {
+        "claim": claim,
+        "statement": statement,
+        "independent_passed": summary.independent_passed,
+        "shared_backend_passed": summary.shared_backend_passed,
+        "self_passed": summary.self_passed,
+        "shared_components": (
+            ["OpenSSL libcrypto", "cryptography key-conversion fallbacks"]
+            if summary.shared_backend_passed
+            else []
+        ),
+    }
     limitations = [
         "Self-interoperability is a round-trip consistency check, not independent validation.",
         "Cross-provider cells require a portable key encoding; unsupported encodings are reported separately.",
         "Shared secrets are compared in memory only and are never persisted.",
         "Passing interoperability does not establish side-channel resistance or FIPS validation.",
+        "Interoperability cells use a worker-thread timeout; a stuck native call cannot be forcibly "
+        "terminated and may leave the process contaminated.",
+        statement,
     ]
     if len(available) < 2:
         limitations.append(
@@ -214,5 +309,6 @@ def run_interop(
         providers=[provider.name for provider in available],
         cells=cells,
         summary=summary,
+        independence=independence,
         limitations=limitations,
     )

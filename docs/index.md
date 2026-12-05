@@ -8,7 +8,7 @@ and assesses migration readiness.
 Start here:
 
 1. [Installation](installation.md) — install, configure, and verify.
-2. [Quick start](../README.md#quick-start) — run the common commands.
+2. [Quick start](https://github.com/shubhamcodesdev/PQC-Forge#quick-start) - run the common commands.
 3. [CLI reference](cli-reference.md) — every command and exit code.
 4. [Architecture](architecture.md) — modules, data flow, and design rules.
 5. [Providers](providers.md) — how capabilities are probed.
@@ -32,4 +32,4 @@ Start here:
 
 - Usage questions: open a discussion or issue.
 - Bugs: use the issue template and include `pqc-forge doctor --json`.
-- Security reports: follow [SECURITY.md](../SECURITY.md), not a public issue.
+- Security reports: follow [SECURITY.md](https://github.com/shubhamcodesdev/PQC-Forge/blob/main/SECURITY.md), not a public issue.

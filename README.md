@@ -34,14 +34,14 @@ reports, and honest machine-readable limitations.
 | Area | What it does |
 | --- | --- |
 | **Inventory** | Heuristic, evidence-backed scan of source, configuration, CI, container, dependency, and infrastructure files for classical, PQC, and hybrid references. Inline suppression, secret redaction, file/size/finding limits. |
-| **PQC Test Lab** | Known-answer tests from curated official NIST ACVP vectors with SHA-256 provenance, plus functional round-trip and negative-input tests. |
+| **PQC Test Lab** | Known-answer tests from curated official NIST ACVP vectors with SHA-256 provenance, plus functional round-trip and negative-input tests. Untrusted vector operations run in a persistent worker process by default. |
 | **Providers** | Dynamic capability probing for `cryptography` (ML-KEM-768/1024, ML-DSA-44/65/87), optional OpenSSL 3.5+ CLI, and optional liboqs-python. Unavailable providers degrade gracefully. |
-| **Interoperability** | Cross-provider and self-interoperability matrix; explicitly labels self-interop as non-independent. |
-| **Adversarial testing** | Deterministic malformed-input suite and seeded mutational fuzzing with reproducible artifacts. Optional Atheris integration when installed. |
+| **Interoperability** | Cross-provider and self-interoperability matrix with per-cell `independent`/`shared-backend`/`self` classification; never claims independence when implementations share a backend. |
+| **Adversarial testing** | Deterministic malformed-input suite and seeded mutational fuzzing with reproducible artifacts, run in a process-isolated worker that is killed and restarted after a timeout or crash. Optional Atheris integration when installed. |
 | **Benchmarks** | Warmup/trial statistics, median/p90/p95/p99, IQR outlier removal, environment metadata, optional memory measurement. |
 | **TLS/Hybrid analyzer** | Authorized, opt-in TLS inspection with certificate parsing, negotiated group/cipher capture, and honest hybrid/PQC classification. |
 | **Migration assessment** | Policy-driven, rubric-based readiness and priority findings. No invented numeric risk scores. |
-| **Reporting** | Versioned JSON, HTML, SARIF 2.1.0, CSV, terminal output; schema export and validation; local SQLite result history. |
+| **Reporting** | Versioned JSON, HTML, SARIF 2.1.0, CSV, terminal output; schema export and validation; local SQLite result history. CSV formula injection is neutralized and terminal output strips control characters. |
 
 ## Install
 
@@ -116,8 +116,8 @@ Reports contain the target, tool/platform metadata, evidence excerpts, and a
   directories and globs, skips binary and oversized files, and enforces file
   and finding limits.
 - All processing is local. There are no telemetry or upload features.
-- Adversarial testing is in-process only; PQC-Forge does not attack remote
-  systems.
+- Adversarial testing is local only: malformed inputs run in a local worker
+  process, and PQC-Forge does not attack remote systems.
 
 See [Security](SECURITY.md) and [Threat model](docs/threat-model.md).
 

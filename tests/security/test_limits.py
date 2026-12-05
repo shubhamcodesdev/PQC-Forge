@@ -44,3 +44,19 @@ def test_symlinks_are_skipped_by_default(tmp_path: Path, config: ForgeConfig) ->
     report = scan_project(root, config)
     assert all(finding.file != "link.py" for finding in report.findings)
     assert any("symlink" in skipped.reason for skipped in report.skipped)
+
+
+def test_follow_symlinks_terminates_on_cycles(tmp_path: Path, config: ForgeConfig) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    real = root / "real"
+    real.mkdir()
+    (real / "app.py").write_text("RSA\n", encoding="utf-8")
+    try:
+        (root / "linked").symlink_to(real, target_is_directory=True)
+        (real / "loop").symlink_to(root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    following = merge_overrides(config, {"scan": {"follow_symlinks": True}})
+    report = scan_project(root, following)
+    assert any(finding.file.endswith("app.py") for finding in report.findings)

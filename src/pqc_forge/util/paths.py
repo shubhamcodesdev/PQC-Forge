@@ -118,8 +118,23 @@ def iter_scan_files(root: Path, config: ScanConfig) -> Iterator[Path | SkippedFi
     if not root_resolved.is_dir():
         raise ValidationError(f"scan target is not a directory: {root}")
     yielded = 0
-    for current_root, dir_names, file_names in os.walk(root_resolved, followlinks=False):
+    seen_directories: set[str] = set()
+    for current_root, dir_names, file_names in os.walk(
+        root_resolved, followlinks=config.follow_symlinks
+    ):
         current = Path(current_root)
+        # Resolve the directory and refuse to revisit it. This bounds symlink
+        # cycles when ``follow_symlinks`` is enabled.
+        try:
+            directory_key = str(current.resolve(strict=True))
+        except (OSError, RuntimeError):
+            dir_names[:] = []
+            yield SkippedFile(str(current), "unresolvable directory")
+            continue
+        if directory_key in seen_directories:
+            dir_names[:] = []
+            continue
+        seen_directories.add(directory_key)
         # Deterministic order across platforms.
         dir_names.sort()
         file_names.sort()
@@ -195,7 +210,7 @@ def ensure_safe_output_file(path: Path, *, root: Path) -> Path:
     parent = target.parent.resolve(strict=False)
     if not is_relative_to(parent, root_resolved):
         raise SecurityRefusal(f"output path escapes output root: {path}")
-    if target.exists() and target.is_symlink():
+    if target.is_symlink():
         raise SecurityRefusal(f"refusing to write through symlink: {path}")
     parent.mkdir(parents=True, exist_ok=True)
     return parent / target.name

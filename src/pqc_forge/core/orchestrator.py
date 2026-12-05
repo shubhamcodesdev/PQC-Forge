@@ -64,6 +64,7 @@ def run_tests(
                 parameter_sets,
                 vectors,
                 timeout_seconds=context.config.interop.timeout_seconds,
+                config=context.config,
             )
         except UnsupportedCapability as exc:
             log.warning("known-answer tests unavailable: %s", exc)

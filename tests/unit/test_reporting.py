@@ -12,7 +12,7 @@ from pqc_forge.config import ForgeConfig
 from pqc_forge.errors import ReportError
 from pqc_forge.inventory import scan_project
 from pqc_forge.migration import assess_project
-from pqc_forge.models import SCHEMA_VERSION
+from pqc_forge.models import SCHEMA_VERSION, InteropCell, InteropReport, TestStatus
 from pqc_forge.providers import Provider
 from pqc_forge.reporting import (
     default_filename,
@@ -114,6 +114,42 @@ def test_write_report_refuses_symlink(
         pytest.skip("symlinks are not available in this environment")
     with pytest.raises(ReportError, match="symlink"):
         write_report(report, "json", link)
+
+
+def test_write_report_refuses_dangling_symlink(
+    tmp_path: Path, sample_project: Path, config: ForgeConfig
+) -> None:
+    report = scan_project(sample_project, config)
+    link = tmp_path / "dangling.json"
+    try:
+        link.symlink_to(tmp_path / "does-not-exist.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    with pytest.raises(ReportError, match="symlink"):
+        write_report(report, "json", link)
+
+
+def test_csv_neutralizes_formula_injection() -> None:
+    report = InteropReport(
+        tool={"name": "pqc-forge", "version": "0.1.0"},
+        timestamp="2026-01-01T00:00:00Z",
+        platform={},
+        providers=["cryptography"],
+        cells=[
+            InteropCell(
+                algorithm="ML-KEM",
+                parameter_set="ML-KEM-768",
+                operation="kem",
+                producer="cryptography",
+                consumer="cryptography",
+                status=TestStatus.PASSED,
+                detail='=HYPERLINK("http://example.invalid")',
+            )
+        ],
+    )
+    rendered = render_csv(report)
+    assert "'=HYPERLINK" in rendered
+    assert "\n=HYPERLINK" not in rendered
 
 
 def test_write_schemas(tmp_path: Path) -> None:

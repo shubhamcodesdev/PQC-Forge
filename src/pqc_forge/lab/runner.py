@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hmac
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 
 from ..config import ForgeConfig
 from ..errors import ForgeError, OperationTimeout, UnsupportedCapability
@@ -26,10 +28,13 @@ from ..models import (
 )
 from ..providers.base import Provider, canonical_algorithm, canonical_parameter_set
 from ..util.platform import platform_info, tool_metadata, utc_now_iso
+from ..util.process import ProcessWorker, supports_process_isolation
 from ..util.timing import run_with_timeout
 from .vectors import KatCase, KatVectorFile
 
 log = get_logger("lab.runner")
+
+T = TypeVar("T")
 
 
 def _status_from_error(exc: BaseException) -> TestStatus:
@@ -63,7 +68,163 @@ class _CaseOutcome:
     details: dict[str, object]
 
 
-def _run_kat_case(provider: Provider, case: KatCase, timeout_seconds: float) -> _CaseOutcome:
+class _KatBackend:
+    """Execute vector operations locally or in an isolated worker process.
+
+    With a worker, every untrusted operation is bounded by an enforceable
+    process timeout: the worker is killed and restarted on timeout or crash.
+    Without one, operations use a worker-thread timeout that cannot forcibly
+    terminate a stuck native call.
+    """
+
+    def __init__(self, provider: Provider, worker: ProcessWorker | None) -> None:
+        self._provider = provider
+        self._worker = worker
+
+    @property
+    def provider(self) -> Provider:
+        return self._provider
+
+    @property
+    def process_isolated(self) -> bool:
+        return self._worker is not None
+
+    def _local(self, function: Callable[[], T], timeout_seconds: float, description: str) -> T:
+        return run_with_timeout(function, timeout_seconds=timeout_seconds, description=description)
+
+    def keygen_from_seed(
+        self,
+        family: str,
+        parameter_set: str,
+        seed: bytes,
+        timeout_seconds: float,
+        description: str,
+    ) -> bytes:
+        if self._worker is not None:
+            result = self._worker.call(
+                "keygen_from_seed",
+                {"algorithm": family, "parameter_set": parameter_set, "seed": seed},
+                timeout_seconds=timeout_seconds,
+                description=description,
+            )
+            return bytes(result["public_key"])
+        pair = self._local(
+            lambda: self._provider.keygen_from_seed(family, parameter_set, seed),
+            timeout_seconds,
+            description,
+        )
+        return pair.public_key
+
+    def verify(
+        self,
+        family: str,
+        parameter_set: str,
+        public_key: bytes,
+        message: bytes,
+        signature: bytes,
+        *,
+        context: bytes | None,
+        timeout_seconds: float,
+        description: str,
+    ) -> bool:
+        if self._worker is not None:
+            return bool(
+                self._worker.call(
+                    "verify",
+                    {
+                        "algorithm": family,
+                        "parameter_set": parameter_set,
+                        "public_key": public_key,
+                        "message": message,
+                        "signature": signature,
+                        "context": context,
+                    },
+                    timeout_seconds=timeout_seconds,
+                    description=description,
+                )
+            )
+        return self._local(
+            lambda: self._provider.verify(
+                family, parameter_set, public_key, message, signature, context=context
+            ),
+            timeout_seconds,
+            description,
+        )
+
+    def decapsulate(
+        self,
+        family: str,
+        parameter_set: str,
+        private_key: bytes,
+        ciphertext: bytes,
+        timeout_seconds: float,
+        description: str,
+    ) -> bytes:
+        if self._worker is not None:
+            return bytes(
+                self._worker.call(
+                    "decapsulate",
+                    {
+                        "algorithm": family,
+                        "parameter_set": parameter_set,
+                        "private_key": private_key,
+                        "ciphertext": ciphertext,
+                    },
+                    timeout_seconds=timeout_seconds,
+                    description=description,
+                )
+            )
+        return self._local(
+            lambda: self._provider.decapsulate(family, parameter_set, private_key, ciphertext),
+            timeout_seconds,
+            description,
+        )
+
+
+def _create_kat_worker(
+    provider: Provider, config: ForgeConfig | None
+) -> tuple[ProcessWorker | None, str | None]:
+    """Start a persistent worker for KAT vectors, or explain the fallback."""
+    if config is None:
+        return None, None
+    if not config.lab.process_isolation:
+        return None, (
+            "Known-answer vector operations ran in-process because lab.process_isolation is "
+            "disabled; a worker-thread timeout cannot forcibly terminate a stuck native call."
+        )
+    if not supports_process_isolation(provider.name):
+        return None, (
+            f"Known-answer process isolation is unavailable for provider {provider.name!r}; "
+            "vector operations ran in-process with a worker-thread timeout that cannot "
+            "forcibly terminate a stuck native call."
+        )
+    options = {
+        "openssl_path": config.providers.openssl_path,
+        "liboqs_path": config.providers.liboqs_path,
+        "timeout_seconds": config.providers.probe_timeout_seconds,
+    }
+    worker: ProcessWorker | None = None
+    try:
+        worker = ProcessWorker(provider.name, options)
+        worker.call(
+            "ping",
+            {},
+            timeout_seconds=config.providers.probe_timeout_seconds,
+            description="KAT worker ping",
+        )
+    except Exception as exc:
+        if worker is not None:
+            worker.close()
+        return None, (
+            f"Known-answer process isolation could not start "
+            f"({type(exc).__name__}: {exc}); vector operations ran in-process with a "
+            "worker-thread timeout that cannot forcibly terminate a stuck native call."
+        )
+    return worker, None
+
+
+def _run_kat_case(backend: _KatBackend, case: KatCase, timeout_seconds: float) -> _CaseOutcome:
+    provider = backend.provider
     parameter_set = case.parameter_set
     operation = case.operation
 
@@ -83,19 +244,25 @@ def _run_kat_case(provider: Provider, case: KatCase, timeout_seconds: float) -> 
             assert seed is not None
             assert expected is not None
             try:
-                pair = provider.keygen_from_seed(family, parameter_set, seed)
+                actual_public = backend.keygen_from_seed(
+                    family,
+                    parameter_set,
+                    seed,
+                    timeout_seconds,
+                    f"KAT {case.id} key generation",
+                )
             except UnsupportedCapability as exc:
                 return _CaseOutcome(TestStatus.UNSUPPORTED, str(exc), {})
-            if hmac.compare_digest(pair.public_key, expected):
+            if hmac.compare_digest(actual_public, expected):
                 return _CaseOutcome(
                     TestStatus.PASSED,
                     "derived public key matches expected value",
-                    {"public_key_bytes": len(pair.public_key)},
+                    {"public_key_bytes": len(actual_public)},
                 )
             return _CaseOutcome(
                 TestStatus.FAILED,
                 "derived public key does not match expected value",
-                {"expected_bytes": len(expected), "actual_bytes": len(pair.public_key)},
+                {"expected_bytes": len(expected), "actual_bytes": len(actual_public)},
             )
 
         if operation == "verify":
@@ -111,8 +278,15 @@ def _run_kat_case(provider: Provider, case: KatCase, timeout_seconds: float) -> 
             assert public_key is not None
             assert message is not None
             assert signature is not None
-            valid = provider.verify(
-                family, parameter_set, public_key, message, signature, context=context
+            valid = backend.verify(
+                family,
+                parameter_set,
+                public_key,
+                message,
+                signature,
+                context=context,
+                timeout_seconds=timeout_seconds,
+                description=f"KAT {case.id} verification",
             )
             expected_valid = bool(case.expected_valid)
             if valid == expected_valid:
@@ -140,7 +314,14 @@ def _run_kat_case(provider: Provider, case: KatCase, timeout_seconds: float) -> 
             assert ciphertext is not None
             assert expected is not None
             try:
-                actual = provider.decapsulate(family, parameter_set, private_key, ciphertext)
+                actual = backend.decapsulate(
+                    family,
+                    parameter_set,
+                    private_key,
+                    ciphertext,
+                    timeout_seconds,
+                    f"KAT {case.id} decapsulation",
+                )
             except (UnsupportedCapability, ValueError) as exc:
                 return _CaseOutcome(
                     TestStatus.UNSUPPORTED,
@@ -175,11 +356,7 @@ def _run_kat_case(provider: Provider, case: KatCase, timeout_seconds: float) -> 
 
     start = time.perf_counter_ns()
     try:
-        outcome = run_with_timeout(
-            execute,
-            timeout_seconds=timeout_seconds,
-            description=f"KAT {case.id}",
-        )
+        outcome = execute()
     except ForgeError as exc:
         outcome = _CaseOutcome(_status_from_error(exc), str(exc), {})
     except Exception as exc:
@@ -198,8 +375,16 @@ def run_kat(
     vectors: list[KatVectorFile],
     *,
     timeout_seconds: float = 30.0,
+    config: ForgeConfig | None = None,
 ) -> KatReport:
-    """Run known-answer tests from provenance-bearing vector files."""
+    """Run known-answer tests from provenance-bearing vector files.
+
+    When ``config`` enables ``lab.process_isolation`` and the provider can be
+    reconstructed in a worker, untrusted vector operations run in a persistent
+    child process. A timeout or crash kills the worker tree and the next case
+    starts a fresh worker. Otherwise the report records the thread-timeout
+    limitation.
+    """
     family = canonical_algorithm(algorithm)
     selected = (
         {canonical_parameter_set(value) for value in parameter_sets} if parameter_sets else None
@@ -209,39 +394,50 @@ def run_kat(
         raise UnsupportedCapability(
             f"no known-answer vectors are available for {family}; import official vectors first"
         )
+    worker, isolation_note = _create_kat_worker(provider, config)
+    backend = _KatBackend(provider, worker)
     results: list[TestCaseResult] = []
     provenance: list[VectorProvenance] = []
-    for vector in relevant:
-        provenance.append(vector.provenance)
-        for case in vector.cases:
-            if selected is not None and case.parameter_set not in selected:
-                continue
-            outcome = _run_kat_case(provider, case, timeout_seconds)
-            results.append(
-                TestCaseResult(
-                    id=case.id,
-                    name=f"{case.operation} {case.parameter_set}",
-                    algorithm=family,
-                    parameter_set=case.parameter_set,
-                    operation=Operation(case.operation),
-                    status=outcome.status,
-                    message=outcome.message,
-                    duration_ms=(
-                        float(elapsed)
-                        if isinstance(
-                            elapsed := outcome.details.get("elapsed_ms", 0.0), (int, float)
-                        )
-                        else 0.0
-                    ),
-                    details={
-                        key: value for key, value in outcome.details.items() if key != "elapsed_ms"
-                    },
+    try:
+        for vector in relevant:
+            provenance.append(vector.provenance)
+            for case in vector.cases:
+                if selected is not None and case.parameter_set not in selected:
+                    continue
+                outcome = _run_kat_case(backend, case, timeout_seconds)
+                results.append(
+                    TestCaseResult(
+                        id=case.id,
+                        name=f"{case.operation} {case.parameter_set}",
+                        algorithm=family,
+                        parameter_set=case.parameter_set,
+                        operation=Operation(case.operation),
+                        status=outcome.status,
+                        message=outcome.message,
+                        duration_ms=(
+                            float(elapsed)
+                            if isinstance(
+                                elapsed := outcome.details.get("elapsed_ms", 0.0), (int, float)
+                            )
+                            else 0.0
+                        ),
+                        details={
+                            key: value
+                            for key, value in outcome.details.items()
+                            if key != "elapsed_ms"
+                        },
+                    )
                 )
-            )
+    finally:
+        if worker is not None:
+            worker.close()
     if not results:
         raise UnsupportedCapability(
             f"no known-answer vectors matched the requested parameter sets for {family}"
         )
+    limitations = kat_limitations(process_isolated=backend.process_isolated)
+    if isolation_note is not None:
+        limitations.append(isolation_note)
     return KatReport(
         tool=tool_metadata(),
         timestamp=utc_now_iso(),
@@ -252,17 +448,28 @@ def run_kat(
         provenance=provenance,
         results=results,
         summary=_summary(results),
-        limitations=kat_limitations(),
+        limitations=limitations,
     )
 
 
-def kat_limitations() -> list[str]:
-    return [
+def kat_limitations(*, process_isolated: bool = False) -> list[str]:
+    limitations = [
         "Passing local known-answer tests does not constitute NIST certification or FIPS validation.",
         "Vector sets are curated subsets of official ACVP files; see provenance for source and hashes.",
         "Deterministic encapsulation and signing are not exposed by the provider interface and are skipped.",
         "A skipped test is not a pass; review the skip reason in each test case.",
     ]
+    if process_isolated:
+        limitations.append(
+            "Untrusted vector operations run in a separate worker process; a timeout or crash "
+            "kills the worker process tree and the next case starts a fresh worker."
+        )
+    else:
+        limitations.append(
+            "Vector operations ran in-process with a worker-thread timeout; a stuck native call "
+            "cannot be forcibly terminated and may leave the process contaminated."
+        )
+    return limitations
 
 
 def run_functional_tests(
@@ -757,4 +964,6 @@ def functional_limitations() -> list[str]:
         "A provider that fails a functional test is reported as failing; results are never fabricated.",
         "Tests exercise the local provider build and do not establish side-channel resistance.",
         "Passing these tests does not prove that a deployment is configured correctly.",
+        "Functional tests use a worker-thread timeout; a stuck native call cannot be forcibly "
+        "terminated and may leave the process contaminated.",
     ]

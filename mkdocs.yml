@@ -1,6 +1,6 @@
 site_name: PQC-Forge
 site_description: Post-Quantum Cryptography Engineering & Assurance Platform
-repo_url: https://github.com/pqc-forge/pqc-forge
+repo_url: https://github.com/shubhamcodesdev/PQC-Forge
 theme:
   name: material
   features:
@@ -18,6 +18,8 @@ nav:
   - Threat model: threat-model.md
   - Limitations: limitations.md
   - Development: development.md
+  - Remediation report: review/REMEDIATION_REPORT.md
+  - Final release audit: review/FINAL_RELEASE_AUDIT.md
 markdown_extensions:
   - admonition
   - tables

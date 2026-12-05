@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from pqc_forge.adversarial import load_corpus, run_adversarial_suite, run_fuzz
-from pqc_forge.config import ForgeConfig
+from pqc_forge.config import ForgeConfig, merge_overrides
 from pqc_forge.errors import UnsupportedCapability
 from pqc_forge.providers import Provider
 
@@ -27,6 +27,18 @@ def test_adversarial_suite_runs(
         case.artifact_sha256 is None or len(case.artifact_sha256) == 64 for case in report.cases
     )
     assert report.limitations
+
+
+def test_adversarial_suite_uses_process_isolation(provider: Provider, config: ForgeConfig) -> None:
+    report = run_adversarial_suite(provider, "ml-kem", "ML-KEM-768", config)
+    assert any("separate worker process" in limitation for limitation in report.limitations)
+
+
+def test_adversarial_thread_fallback_is_reported(provider: Provider, config: ForgeConfig) -> None:
+    fallback = merge_overrides(config, {"adversarial": {"process_isolation": False}})
+    report = run_adversarial_suite(provider, "ml-kem", "ML-KEM-768", fallback)
+    assert any("worker thread" in limitation for limitation in report.limitations)
+    assert any("disabled by configuration" in limitation for limitation in report.limitations)
 
 
 def test_fuzz_kem(provider: Provider, config: ForgeConfig) -> None:

@@ -42,6 +42,13 @@ def test_evidence_is_single_line_and_bounded() -> None:
     assert len(evidence) <= 32
 
 
+def test_evidence_strips_terminal_control_characters() -> None:
+    evidence = redact_evidence("RSA\x1b[2J\x07 usage")
+    assert "\x1b" not in evidence
+    assert "\x07" not in evidence
+    assert "RSA" in evidence
+
+
 def test_contains_private_key_marker() -> None:
     assert contains_private_key_marker("-----BEGIN OPENSSH PRIVATE KEY-----\nabc")
     assert not contains_private_key_marker("-----BEGIN PUBLIC KEY-----\nabc")

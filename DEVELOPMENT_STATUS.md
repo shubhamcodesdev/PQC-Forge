@@ -1,11 +1,13 @@
 # Development status
 
 **Version:** 0.1.0 (beta)
-**Last verified:** 2026-12-03
+**Last verified:** 2026-12-05
 **Reference environment:** Windows, CPython 3.13.0, `cryptography` 51.0.0
-(OpenSSL 4.1.1 backend), Typer 0.27.0, Pydantic 2.9.2, pytest 8.x, Hypothesis
-6.x. Linux CI parity was re-verified in a `python:3.12-slim` container with
-`cryptography` 51.0.0 and the system OpenSSL CLI 3.5.9.
+(OpenSSL 4.1.1 backend), Typer 0.27.0, Pydantic 2.9.2, pytest 9.1.1, Hypothesis
+6.x. Linux parity was re-verified in `python:3.12-slim` (208 passed) and
+`python:3.11-slim` (208 passed) containers with `cryptography` 51.0.1 and the
+system OpenSSL CLI 3.5.10. The Docker image was built and smoke-tested with
+`cryptography` 51.0.1 and OpenSSL CLI 3.5.9.
 
 This file records what is implemented, what was actually executed in the
 reference environment, and what remains limited. It is deliberately more
@@ -19,15 +21,15 @@ conservative than the feature list.
 | 2. Provider abstraction + `cryptography` | Complete | Probe + round trips for ML-KEM-768/1024, ML-DSA-44/65/87 |
 | 3. Optional OpenSSL / liboqs providers | Implemented; OpenSSL verified | Round-trip probe and raw-key interop against OpenSSL CLI 3.5.9 in Linux |
 | 4. Inventory scanner | Complete | Rules, suppression, redaction, limits, custom rules |
-| 5. PQC test lab + ACVP vectors | Complete for available sets | 6 bundled vector files with pinned provenance |
-| 6. Interoperability matrix | Complete | Self-interop 5/5; cross-provider 20/21 in Linux (one ML-KEM-512 cell unsupported) |
-| 7. Adversarial + fuzzing | Complete (builtin) | Deterministic suite and seeded fuzz, no findings |
+| 5. PQC test lab + ACVP vectors | Complete for available sets | 6 bundled vector files with pinned provenance; KAT vector operations process-isolated by default |
+| 6. Interoperability matrix | Complete | 20 passed, 1 unsupported in Linux: 10 self + 10 shared-backend, 0 independent; independence explicitly classified |
+| 7. Adversarial + fuzzing | Complete (builtin) | Process-isolated malformed inputs; deterministic suite and seeded fuzz, no findings |
 | 8. Benchmarking | Complete | Statistics, outliers, environment metadata |
-| 9. TLS / hybrid analyzer | Complete (authorization-gated) | Certificate parsing + local/authorized probing |
+| 9. TLS / hybrid analyzer | Complete (authorization-gated) | OpenSSL `s_client` negotiated-group detection; supported groups reported separately |
 | 10. Migration assessment | Complete | Policy-driven, qualitative rubric |
-| 11. Reporting + storage | Complete | JSON/HTML/SARIF/CSV/terminal, schemas, SQLite |
+| 11. Reporting + storage | Complete | JSON/HTML/SARIF/CSV/terminal, schemas, SQLite; CSV formula injection neutralized |
 | 12. CLI | Complete | All subcommands help-checked and exercised |
-| 13. Tests | 187 passed on Linux; 185 passed, 2 skipped on Windows | Unit, integration, security, property, fixtures |
+| 13. Tests | 203 passed, 5 skipped on Windows; 208 passed on Linux (Python 3.11 and 3.12) | Unit, integration, security, property, fixtures |
 | 14. Docs, examples, CI, Docker | Complete | README, docs set, examples, workflows, Dockerfile |
 
 Test count reflects the suite at the time of writing; re-run `python -m pytest`
@@ -46,15 +48,31 @@ for the current number.
     `unsupported` (the backend imports seed-form keys).
   - SLH-DSA cases are reported `unsupported` in this backend.
 - Inventory scanning of this repository and `examples/sample-project`.
-- Interoperability self-matrix (5/5 cells), with an explicit
-  "self-interop, not independent" limitation.
-- Linux container validation with OpenSSL CLI 3.5.9:
+- Interoperability self-matrix, with an explicit "self-interop, not
+  independent" limitation and per-cell independence classification.
+- Linux container validation with OpenSSL CLI 3.5.10:
   - the provider probe round-trips ML-KEM-512/768/1024 and ML-DSA-44/65/87;
   - the cross-provider matrix reports 20 passed, 1 unsupported (ML-KEM-512
     cross-provider), 0 failed, 0 errors;
+  - the report classifies 10 passing cells as `shared-backend` and 10 as
+    `self`; no cell is claimed as `independent` because both providers share
+    OpenSSL libcrypto and `cryptography` key-conversion paths;
   - functional ML-KEM and ML-DSA runs report 0 failed and 0 errors, with
     OpenSSL-specific empty-message and context cases reported unsupported.
-- Deterministic adversarial suites for ML-KEM and ML-DSA with no findings.
+- TLS group detection against a local TLS 1.3 `s_server`: the default handshake
+  negotiated `X25519MLKEM768`; isolated probes reported `X25519MLKEM768`,
+  `X25519`, `X448`, and the NIST curves as supported; `MLKEM768` did not
+  complete. Supported groups are not used to classify the negotiated result.
+- Deterministic adversarial suites for ML-KEM and ML-DSA with no findings;
+  malformed operations run in a separate worker process that is killed and
+  restarted after a timeout or crash.
+- Known-answer vector operations run in the same kind of persistent worker
+  process when `lab.process_isolation` is enabled and the provider can be
+  reconstructed by name. The report states whether the enforceable process
+  timeout or the thread fallback was used.
+- CSV rendering neutralizes formula-leading cells, and terminal rendering
+  strips control characters from evidence and untrusted certificate fields.
+- Symlink-following scans terminate on cycles and still refuse escapes.
 - Seeded fuzzing with reproducible artifact hashes.
 - Benchmarks for ML-KEM and ML-DSA with IQR outlier handling.
 - CLI help for every command, plus `doctor --json`, `scan`, `lab`,
@@ -79,7 +97,15 @@ for the current number.
 ## Known gaps and follow-ups
 
 - **Provider breadth.** Additional validated providers (system OpenSSL, a
-  FIPS-validated module) would turn self-interop into independent interop.
+  FIPS-validated module) would turn self-interop into independent interop. The
+  current `cryptography`/OpenSSL CLI pair is explicitly `shared-backend`.
+- **Raw-key conversion.** The OpenSSL CLI provider uses `cryptography` to expand
+  raw FIPS 203/204 seeds because OpenSSL rejects seed-only PKCS#8 containers.
+  This keeps the two providers on a shared implementation path.
+- **Timeout scope.** Known-answer and adversarial operations are process-isolated
+  by default. Functional tests, interoperability cells, and the job manager still
+  use the thread-based helper; their reports state that a stuck native call
+  cannot be forcibly terminated.
 - **Vector breadth.** The bundled ACVP subsets are small and deterministic.
   Expanding them is safe but increases repository size; the importer supports
   it.

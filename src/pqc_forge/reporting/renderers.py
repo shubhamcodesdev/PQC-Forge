@@ -5,11 +5,13 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from rich.console import Console
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.table import Table
 
@@ -27,6 +29,13 @@ from ..models import (
 from .schemas import REPORT_MODELS
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _display(value: object) -> str:
+    """Escape untrusted text for Rich markup and strip control characters."""
+    return escape_markup(_CONTROL_CHARS.sub("", str(value)))
 
 
 def report_to_dict(report: Any) -> dict[str, Any]:
@@ -158,7 +167,7 @@ def render_sarif(report: Any) -> str:
                     "driver": {
                         "name": "pqc-forge",
                         "version": data.get("tool", {}).get("version", ""),
-                        "informationUri": "https://github.com/pqc-forge/pqc-forge",
+                        "informationUri": "https://github.com/shubhamcodesdev/PQC-Forge",
                         "rules": sorted(rules.values(), key=lambda rule: rule["id"]),
                     }
                 },
@@ -181,10 +190,33 @@ def render_sarif(report: Any) -> str:
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
+def _csv_safe(value: object) -> object:
+    """Neutralize spreadsheet formula injection in string cells.
+
+    Inventory evidence and paths come from untrusted repositories. A cell that
+    begins with ``=``, ``+``, ``-``, ``@``, tab, or carriage return can be
+    interpreted as a formula by spreadsheet applications. Prefixing with a
+    single quote keeps the value literal without dropping evidence.
+    """
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
+class _CsvWriter:
+    """CSV writer wrapper that sanitizes every emitted cell."""
+
+    def __init__(self, writer: Any) -> None:
+        self._writer = writer
+
+    def writerow(self, row: Any) -> None:
+        self._writer.writerow([_csv_safe(value) for value in row])
+
+
 def render_csv(report: Any) -> str:
     """Render tabular report data as RFC 4180-style CSV with ``\\n`` endings."""
     output = io.StringIO()
-    writer = csv.writer(output, lineterminator="\n")
+    writer = _CsvWriter(csv.writer(output, lineterminator="\n"))
     if isinstance(report, BenchmarkReport):
         writer.writerow(
             [
@@ -311,8 +343,10 @@ def render_csv(report: Any) -> str:
                 "producer",
                 "consumer",
                 "status",
+                "independence",
                 "duration_ms",
                 "detail",
+                "independence_detail",
             ]
         )
         for cell in report.cells:
@@ -324,8 +358,10 @@ def render_csv(report: Any) -> str:
                     cell.producer,
                     cell.consumer,
                     cell.status.value,
+                    cell.independence.value,
                     f"{cell.duration_ms:.6f}",
                     cell.detail,
+                    cell.independence_detail,
                 ]
             )
         return output.getvalue()
@@ -380,11 +416,11 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
         )
         for finding in active_findings[:100]:
             table.add_row(
-                f"{finding.file}:{finding.line}",
-                finding.algorithm,
+                _display(f"{finding.file}:{finding.line}"),
+                _display(finding.algorithm),
                 finding.quantum_risk.value,
                 f"{finding.confidence:.2f}",
-                finding.evidence,
+                _display(finding.evidence),
             )
         if active_findings:
             active.print(table)
@@ -410,14 +446,17 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
         table.add_column("Status")
         table.add_column("Detail", overflow="fold")
         for result in report.results:
-            table.add_row(result.name, result.status.value, result.message)
+            table.add_row(_display(result.name), result.status.value, _display(result.message))
         active.print(table)
     elif isinstance(report, InteropReport):
         active.print(
             Panel(
                 f"providers={', '.join(report.providers) or 'none'}  "
                 f"passed={report.summary.passed} failed={report.summary.failed} "
-                f"unsupported={report.summary.unsupported} errors={report.summary.errors}",
+                f"unsupported={report.summary.unsupported} errors={report.summary.errors}\n"
+                f"independence={report.independence.get('claim', 'unknown')}  "
+                f"independent-passed={report.summary.independent_passed}  "
+                f"shared-backend-passed={report.summary.shared_backend_passed}",
                 title="Interoperability matrix",
                 border_style="cyan",
             )
@@ -427,6 +466,7 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
         table.add_column("Operation")
         table.add_column("Producer")
         table.add_column("Consumer")
+        table.add_column("Independence")
         table.add_column("Status")
         table.add_column("Detail", overflow="fold")
         for cell in report.cells:
@@ -435,8 +475,9 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
                 cell.operation,
                 cell.producer,
                 cell.consumer,
+                cell.independence.value,
                 cell.status.value,
-                cell.detail,
+                _display(cell.detail),
             )
         active.print(table)
     elif isinstance(report, BenchmarkReport):
@@ -475,14 +516,16 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
             )
         )
         for message in report.findings:
-            active.print(f"[red]-[/red] {message}")
+            active.print(f"[red]-[/red] {_display(message)}")
         table = Table(show_header=True, header_style="bold")
         table.add_column("Case", overflow="fold")
         table.add_column("Outcome")
         table.add_column("Accepted")
         table.add_column("Detail", overflow="fold")
         for case in report.cases[:50]:
-            table.add_row(case.name, case.outcome, str(case.accepted), case.message)
+            table.add_row(
+                _display(case.name), case.outcome, str(case.accepted), _display(case.message)
+            )
         active.print(table)
         if len(report.cases) > 50:
             active.print(
@@ -502,11 +545,11 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
         if report.certificate:
             active.print(
                 Panel(
-                    f"subject: {report.certificate.subject}\n"
-                    f"issuer: {report.certificate.issuer}\n"
+                    f"subject: {_display(report.certificate.subject)}\n"
+                    f"issuer: {_display(report.certificate.issuer)}\n"
                     f"valid: {report.certificate.not_before} .. {report.certificate.not_after}\n"
-                    f"public key: {report.certificate.public_key_algorithm}\n"
-                    f"signature: {report.certificate.signature_algorithm}\n"
+                    f"public key: {_display(report.certificate.public_key_algorithm)}\n"
+                    f"signature: {_display(report.certificate.signature_algorithm)}\n"
                     f"SHA-256: {report.certificate.sha256_fingerprint}",
                     title="Leaf certificate",
                 )
@@ -540,11 +583,11 @@ def render_terminal(report: Any, console: Console | None = None) -> None:
     if getattr(report, "limitations", None):
         active.print("[bold]Limitations[/bold]")
         for limitation in report.limitations:
-            active.print(f"  - {limitation}")
+            active.print(f"  - {_display(limitation)}")
     if getattr(report, "errors", None):
         active.print("[bold red]Errors[/bold red]")
         for error in report.errors:
-            active.print(f"  - {error}")
+            active.print(f"  - {_display(error)}")
 
 
 def format_report(report: Any, output_format: str) -> str | None:
@@ -568,7 +611,7 @@ def write_report(report: Any, output_format: str, output: Path) -> Path:
     if rendered is None:
         raise ReportError("terminal format cannot be written to a file")
     target = output.expanduser()
-    if target.exists() and target.is_symlink():
+    if target.is_symlink():
         raise ReportError(f"refusing to write through symlink: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(rendered, encoding="utf-8")

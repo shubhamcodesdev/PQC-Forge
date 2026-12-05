@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pqc_forge.config import ForgeConfig
+from pqc_forge.config import ForgeConfig, merge_overrides
 from pqc_forge.lab import (
     load_vector_directory,
     run_functional_tests,
@@ -68,6 +68,22 @@ def test_kat_is_deterministic(provider: Provider) -> None:
     assert [(item.id, item.status) for item in first.results] == [
         (item.id, item.status) for item in second.results
     ]
+
+
+def test_kat_process_isolation_reports_enforceable_timeout(
+    provider: Provider, config: ForgeConfig
+) -> None:
+    vectors = load_vector_directory(ForgeConfig().lab.vector_dir)
+    report = run_kat(provider, "ml-kem", ["ML-KEM-768"], vectors, config=config)
+    assert report.summary.errors == 0
+    assert any("separate worker process" in item for item in report.limitations)
+
+
+def test_kat_thread_fallback_is_reported(provider: Provider, config: ForgeConfig) -> None:
+    fallback = merge_overrides(config, {"lab": {"process_isolation": False}})
+    vectors = load_vector_directory(ForgeConfig().lab.vector_dir)
+    report = run_kat(provider, "ml-kem", ["ML-KEM-768"], vectors, config=fallback)
+    assert any("worker-thread timeout" in item for item in report.limitations)
 
 
 @pytest.mark.parametrize("algorithm", ["ml-kem", "ml-dsa"])

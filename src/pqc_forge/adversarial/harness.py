@@ -12,14 +12,14 @@ import json
 import random
 import time
 from dataclasses import dataclass
-from functools import partial
 
 from ..config import ForgeConfig
-from ..errors import ForgeError, OperationTimeout, UnsupportedCapability
+from ..errors import ForgeError, OperationTimeout, UnsupportedCapability, WorkerCrashed
 from ..logging import get_logger
 from ..models import AdversarialCase, FuzzReport
 from ..providers.base import KeyPair, Provider, canonical_algorithm, canonical_parameter_set
 from ..util.platform import platform_info, tool_metadata, utc_now_iso
+from ..util.process import ProcessWorker, supports_process_isolation
 from ..util.timing import run_with_timeout
 
 log = get_logger("adversarial.harness")
@@ -36,7 +36,9 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _execute(function: object, timeout_seconds: float, description: str) -> tuple[_Outcome, float]:
+def _execute(
+    function: object, timeout_seconds: float, description: str
+) -> tuple[_Outcome, float, object]:
     start = time.perf_counter_ns()
     try:
         result: object = run_with_timeout(
@@ -46,27 +48,261 @@ def _execute(function: object, timeout_seconds: float, description: str) -> tupl
         )
     except OperationTimeout as exc:
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
-        return _Outcome("timeout", False, str(exc)), elapsed
+        return _Outcome("timeout", False, str(exc)), elapsed, None
     except (ValueError, UnsupportedCapability) as exc:
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
-        return _Outcome("rejected", False, f"{type(exc).__name__}: {exc}"), elapsed
+        return _Outcome("rejected", False, f"{type(exc).__name__}: {exc}"), elapsed, None
     except ForgeError as exc:
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
-        return _Outcome("error", False, str(exc)), elapsed
+        return _Outcome("error", False, str(exc)), elapsed, None
     except Exception as exc:
         elapsed = (time.perf_counter_ns() - start) / 1_000_000
-        return _Outcome("error", False, f"{type(exc).__name__}: {exc}"), elapsed
+        return _Outcome("error", False, f"{type(exc).__name__}: {exc}"), elapsed, None
     elapsed = (time.perf_counter_ns() - start) / 1_000_000
     if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
         return (
             _Outcome("accepted" if result[0] else "rejected", result[0], str(result[1])),
             elapsed,
+            result,
         )
     if isinstance(result, bool):
-        return _Outcome(
-            "accepted" if result else "rejected", result, "verification result"
-        ), elapsed
-    return _Outcome("accepted", True, "operation completed"), elapsed
+        return (
+            _Outcome("accepted" if result else "rejected", result, "verification result"),
+            elapsed,
+            result,
+        )
+    return _Outcome("accepted", True, "operation completed"), elapsed, result
+
+
+def _execute_worker(
+    worker: ProcessWorker,
+    operation: str,
+    payload: dict[str, object],
+    timeout_seconds: float,
+    description: str,
+) -> tuple[_Outcome, float, object]:
+    start = time.perf_counter_ns()
+    try:
+        result: object = worker.call(
+            operation,
+            payload,
+            timeout_seconds=timeout_seconds,
+            description=description,
+        )
+    except OperationTimeout as exc:
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        return _Outcome("timeout", False, str(exc)), elapsed, None
+    except WorkerCrashed as exc:
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        return _Outcome("crash", False, str(exc)), elapsed, None
+    except (ValueError, UnsupportedCapability) as exc:
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        return _Outcome("rejected", False, f"{type(exc).__name__}: {exc}"), elapsed, None
+    except ForgeError as exc:
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        return _Outcome("error", False, str(exc)), elapsed, None
+    except Exception as exc:
+        elapsed = (time.perf_counter_ns() - start) / 1_000_000
+        return _Outcome("error", False, f"{type(exc).__name__}: {exc}"), elapsed, None
+    elapsed = (time.perf_counter_ns() - start) / 1_000_000
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
+        return (
+            _Outcome("accepted" if result[0] else "rejected", result[0], str(result[1])),
+            elapsed,
+            result,
+        )
+    if isinstance(result, bool):
+        return (
+            _Outcome("accepted" if result else "rejected", result, "verification result"),
+            elapsed,
+            result,
+        )
+    return _Outcome("accepted", True, "operation completed"), elapsed, result
+
+
+class _IsolatedRunner:
+    """Route untrusted provider operations through a worker when available."""
+
+    def __init__(self, provider: Provider, worker: ProcessWorker | None) -> None:
+        self._provider = provider
+        self._worker = worker
+
+    @property
+    def process_isolated(self) -> bool:
+        return self._worker is not None
+
+    def _invoke(
+        self,
+        operation: str,
+        payload: dict[str, object],
+        fallback: object,
+        timeout_seconds: float,
+        description: str,
+    ) -> tuple[_Outcome, float, object]:
+        if self._worker is not None:
+            return _execute_worker(self._worker, operation, payload, timeout_seconds, description)
+        return _execute(fallback, timeout_seconds, description)
+
+    def decapsulate(
+        self,
+        family: str,
+        parameter_set: str,
+        private_key: bytes,
+        ciphertext: bytes,
+        timeout_seconds: float,
+        description: str,
+    ) -> tuple[_Outcome, float, object]:
+        payload: dict[str, object] = {
+            "algorithm": family,
+            "parameter_set": parameter_set,
+            "private_key": private_key,
+            "ciphertext": ciphertext,
+        }
+        return self._invoke(
+            "decapsulate",
+            payload,
+            lambda: self._provider.decapsulate(family, parameter_set, private_key, ciphertext),
+            timeout_seconds,
+            description,
+        )
+
+    def encapsulate(
+        self,
+        family: str,
+        parameter_set: str,
+        public_key: bytes,
+        timeout_seconds: float,
+        description: str,
+    ) -> tuple[_Outcome, float, object]:
+        payload: dict[str, object] = {
+            "algorithm": family,
+            "parameter_set": parameter_set,
+            "public_key": public_key,
+        }
+        return self._invoke(
+            "encapsulate",
+            payload,
+            lambda: self._provider.encapsulate(family, parameter_set, public_key),
+            timeout_seconds,
+            description,
+        )
+
+    def verify(
+        self,
+        family: str,
+        parameter_set: str,
+        public_key: bytes,
+        message: bytes,
+        signature: bytes,
+        timeout_seconds: float,
+        description: str,
+        *,
+        context: bytes | None = None,
+    ) -> tuple[_Outcome, float, object]:
+        payload: dict[str, object] = {
+            "algorithm": family,
+            "parameter_set": parameter_set,
+            "public_key": public_key,
+            "message": message,
+            "signature": signature,
+            "context": context,
+        }
+        return self._invoke(
+            "verify",
+            payload,
+            lambda: self._provider.verify(
+                family, parameter_set, public_key, message, signature, context=context
+            ),
+            timeout_seconds,
+            description,
+        )
+
+    def sign(
+        self,
+        family: str,
+        parameter_set: str,
+        private_key: bytes,
+        message: bytes,
+        timeout_seconds: float,
+        description: str,
+        *,
+        context: bytes | None = None,
+    ) -> tuple[_Outcome, float, object]:
+        payload: dict[str, object] = {
+            "algorithm": family,
+            "parameter_set": parameter_set,
+            "private_key": private_key,
+            "message": message,
+            "context": context,
+        }
+        return self._invoke(
+            "sign",
+            payload,
+            lambda: self._provider.sign(
+                family, parameter_set, private_key, message, context=context
+            ),
+            timeout_seconds,
+            description,
+        )
+
+    def validate_public_key(
+        self,
+        family: str,
+        parameter_set: str,
+        public_key: bytes,
+        timeout_seconds: float,
+        description: str,
+    ) -> tuple[_Outcome, float, bool, str]:
+        payload: dict[str, object] = {
+            "algorithm": family,
+            "parameter_set": parameter_set,
+            "public_key": public_key,
+        }
+        outcome, elapsed, result = self._invoke(
+            "validate_public_key",
+            payload,
+            lambda: self._provider.validate_public_key(family, parameter_set, public_key),
+            timeout_seconds,
+            description,
+        )
+        if self._worker is not None and isinstance(result, dict):
+            return (
+                outcome,
+                elapsed,
+                bool(result.get("valid", False)),
+                str(result.get("reason", "")),
+            )
+        if isinstance(result, tuple) and len(result) == 2:
+            return outcome, elapsed, bool(result[0]), str(result[1])
+        return outcome, elapsed, False, outcome.message
+
+
+def _create_worker(
+    provider: Provider, config: ForgeConfig
+) -> tuple[ProcessWorker | None, str | None]:
+    if not config.adversarial.process_isolation:
+        return None, "process isolation is disabled by configuration"
+    if not supports_process_isolation(provider.name):
+        return None, f"provider {provider.name!r} cannot be reconstructed in a worker"
+    options = {
+        "openssl_path": config.providers.openssl_path,
+        "liboqs_path": config.providers.liboqs_path,
+        "timeout_seconds": config.providers.probe_timeout_seconds,
+    }
+    worker: ProcessWorker | None = None
+    try:
+        worker = ProcessWorker(provider.name, options)
+        worker.call(
+            "ping",
+            {},
+            timeout_seconds=config.providers.probe_timeout_seconds,
+            description="worker ping",
+        )
+    except Exception as exc:
+        if worker is not None:
+            worker.close()
+        return None, f"process isolation unavailable: {type(exc).__name__}: {exc}"
+    return worker, None
 
 
 def _case(
@@ -96,7 +332,11 @@ def _case(
 
 
 def _kem_negative_cases(
-    provider: Provider, family: str, parameter_set: str, config: ForgeConfig
+    provider: Provider,
+    runner: _IsolatedRunner,
+    family: str,
+    parameter_set: str,
+    config: ForgeConfig,
 ) -> tuple[list[AdversarialCase], list[str], KeyPair, bytes, bytes]:
     pair = provider.keygen(family, parameter_set)
     assert pair.private_key is not None
@@ -121,20 +361,24 @@ def _kem_negative_cases(
         variants.append((f"bit-flip-{position}", bytes(mutated)))
 
     for name, data in variants:
-        outcome, elapsed = _execute(
-            lambda data=data: provider.decapsulate(family, parameter_set, pair.private_key, data),
+        outcome, elapsed, secret = runner.decapsulate(
+            family,
+            parameter_set,
+            pair.private_key,
+            data,
             timeout,
             f"decapsulate {name}",
         )
         if outcome.outcome == "accepted":
-            secret = provider.decapsulate(family, parameter_set, pair.private_key, data)
-            if secret == valid_secret:
+            if isinstance(secret, bytes) and secret == valid_secret:
                 findings.append(
                     f"malformed ciphertext ({name}) reproduced the original shared secret"
                 )
                 outcome = _Outcome("accepted", True, "malformed ciphertext reproduced the secret")
-            else:
+            elif isinstance(secret, bytes):
                 outcome = _Outcome("implicit-rejection", True, "different secret returned")
+            else:
+                outcome = _Outcome("error", False, "provider returned no shared secret")
         cases.append(
             _case(
                 f"kem-negative-{name}",
@@ -157,15 +401,22 @@ def _kem_negative_cases(
         ("oversized", pair.public_key + b"\x00"),
     ]
     for name, data in public_key_variants:
-
-        def attempt(data: bytes = data) -> tuple[bool, str]:
-            valid, reason = provider.validate_public_key(family, parameter_set, data)
-            if valid:
-                provider.encapsulate(family, parameter_set, data)
-                return True, "malformed public key accepted"
-            return False, reason
-
-        outcome, elapsed = _execute(attempt, timeout, f"public key {name}")
+        outcome, elapsed, valid, reason = runner.validate_public_key(
+            family, parameter_set, data, timeout, f"public key {name}"
+        )
+        if outcome.outcome in {"timeout", "crash", "error"}:
+            pass
+        elif valid:
+            encapsulate_outcome, encapsulate_elapsed, _ = runner.encapsulate(
+                family, parameter_set, data, timeout, f"public key {name} encapsulate"
+            )
+            elapsed += encapsulate_elapsed
+            if encapsulate_outcome.outcome == "accepted":
+                outcome = _Outcome("accepted", True, "malformed public key accepted")
+            else:
+                outcome = encapsulate_outcome
+        else:
+            outcome = _Outcome("rejected", False, reason)
         if outcome.accepted and name in {"empty", "truncated", "oversized"}:
             findings.append(f"malformed public key ({name}) was accepted")
         elif outcome.accepted:
@@ -191,7 +442,11 @@ def _kem_negative_cases(
 
 
 def _signature_negative_cases(
-    provider: Provider, family: str, parameter_set: str, config: ForgeConfig
+    provider: Provider,
+    runner: _IsolatedRunner,
+    family: str,
+    parameter_set: str,
+    config: ForgeConfig,
 ) -> tuple[list[AdversarialCase], list[str], KeyPair, bytes, bytes]:
     pair = provider.keygen(family, parameter_set)
     assert pair.private_key is not None
@@ -217,10 +472,12 @@ def _signature_negative_cases(
         variants.append((f"bit-flip-{position}", bytes(mutated)))
 
     for name, signature in variants:
-        outcome, elapsed = _execute(
-            lambda signature=signature: provider.verify(
-                family, parameter_set, pair.public_key, message, signature
-            ),
+        outcome, elapsed, _ = runner.verify(
+            family,
+            parameter_set,
+            pair.public_key,
+            message,
+            signature,
             timeout,
             f"verify signature {name}",
         )
@@ -246,10 +503,12 @@ def _signature_negative_cases(
         ("large", b"A" * 1_000_000),
     ]
     for name, altered in message_variants:
-        outcome, elapsed = _execute(
-            lambda altered=altered: provider.verify(
-                family, parameter_set, pair.public_key, altered, valid_signature
-            ),
+        outcome, elapsed, _ = runner.verify(
+            family,
+            parameter_set,
+            pair.public_key,
+            altered,
+            valid_signature,
             timeout,
             f"verify message {name}",
         )
@@ -270,8 +529,12 @@ def _signature_negative_cases(
         )
 
     other = provider.keygen(family, parameter_set)
-    outcome, elapsed = _execute(
-        lambda: provider.verify(family, parameter_set, other.public_key, message, valid_signature),
+    outcome, elapsed, _ = runner.verify(
+        family,
+        parameter_set,
+        other.public_key,
+        message,
+        valid_signature,
         timeout,
         "verify with unrelated key",
     )
@@ -296,12 +559,15 @@ def _signature_negative_cases(
         contextual = provider.sign(
             family, parameter_set, pair.private_key, message, context=context
         )
-        outcome, elapsed = _execute(
-            lambda: provider.verify(
-                family, parameter_set, pair.public_key, message, contextual, context=context
-            ),
+        outcome, elapsed, _ = runner.verify(
+            family,
+            parameter_set,
+            pair.public_key,
+            message,
+            contextual,
             timeout,
             "verify maximum context",
+            context=context,
         )
         if not outcome.accepted:
             findings.append("valid signature with a 255-byte context was rejected")
@@ -318,12 +584,14 @@ def _signature_negative_cases(
                 None,
             )
         )
-        outcome, elapsed = _execute(
-            lambda: provider.sign(
-                family, parameter_set, pair.private_key, message, context=b"c" * 256
-            ),
+        outcome, elapsed, _ = runner.sign(
+            family,
+            parameter_set,
+            pair.private_key,
+            message,
             timeout,
             "sign oversized context",
+            context=b"c" * 256,
         )
         if outcome.accepted:
             findings.append("provider accepted an oversized context string")
@@ -356,19 +624,33 @@ def run_adversarial_suite(
         raise UnsupportedCapability(
             f"provider {provider.name!r} does not support {family} {parameter}"
         )
-    if family == "ML-KEM":
-        cases, findings, _pair, _secret, _ciphertext = _kem_negative_cases(
-            provider, family, parameter, config
-        )
-    elif family in {"ML-DSA", "SLH-DSA"}:
-        cases, findings, _pair, _message, _signature = _signature_negative_cases(
-            provider, family, parameter, config
-        )
-    else:
-        raise UnsupportedCapability(f"adversarial testing does not support {family}")
+    worker, isolation_note = _create_worker(provider, config)
+    runner = _IsolatedRunner(provider, worker)
+    try:
+        if family == "ML-KEM":
+            cases, findings, _pair, _secret, _ciphertext = _kem_negative_cases(
+                provider, runner, family, parameter, config
+            )
+        elif family in {"ML-DSA", "SLH-DSA"}:
+            cases, findings, _pair, _message, _signature = _signature_negative_cases(
+                provider, runner, family, parameter, config
+            )
+        else:
+            raise UnsupportedCapability(f"adversarial testing does not support {family}")
+    finally:
+        if worker is not None:
+            worker.close()
 
     timeouts = sum(1 for case in cases if case.outcome == "timeout")
+    crashes = sum(1 for case in cases if case.outcome == "crash")
     errors = sum(1 for case in cases if case.outcome == "error")
+    limitations = adversarial_limitations(process_isolated=runner.process_isolated)
+    if isolation_note is not None:
+        limitations.append(isolation_note)
+    if errors:
+        limitations.append(f"{errors} provider errors occurred")
+    if crashes:
+        limitations.append(f"{crashes} worker crashes occurred; the worker was restarted")
     return FuzzReport(
         tool=tool_metadata(),
         timestamp=utc_now_iso(),
@@ -381,11 +663,10 @@ def run_adversarial_suite(
         iterations=len(cases),
         configuration=config.adversarial.model_dump(mode="json"),
         cases=cases,
-        crashes=0,
+        crashes=crashes,
         timeouts=timeouts,
         findings=findings,
-        limitations=adversarial_limitations()
-        + ([f"{errors} provider errors occurred"] if errors else []),
+        limitations=limitations,
     )
 
 
@@ -429,112 +710,130 @@ def run_fuzz(
     assert pair.private_key is not None
     private_key = pair.private_key
 
-    if family == "ML-KEM" and operation == "decapsulate":
-        valid_secret, valid_ciphertext = provider.encapsulate(family, parameter, pair.public_key)
-
-        def target(data: bytes) -> _Outcome:
-            try:
-                secret = provider.decapsulate(family, parameter, private_key, data)
-            except (ValueError, UnsupportedCapability):
-                return _Outcome("rejected", False, "rejected")
-            if secret == valid_secret:
-                return _Outcome("accepted", True, "original secret reproduced")
-            return _Outcome("implicit-rejection", True, "different secret returned")
-
-        seeds = [
-            b"",
-            b"\x00" * len(valid_ciphertext),
-            _deterministic_bytes(seed, "kem-base", len(valid_ciphertext)),
-        ]
-        artifact_kind = "ciphertext"
-    elif family in {"ML-DSA", "SLH-DSA"} and operation == "verify":
-        message = b"pqc-forge fuzz message"
-        valid_signature = provider.sign(family, parameter, pair.private_key, message)
-
-        def target(data: bytes) -> _Outcome:
-            try:
-                valid = provider.verify(family, parameter, pair.public_key, message, data)
-            except (ValueError, UnsupportedCapability):
-                return _Outcome("rejected", False, "rejected")
-            return _Outcome("accepted" if valid else "rejected", valid, "verification result")
-
-        seeds = [
-            b"",
-            b"\x00" * len(valid_signature),
-            _deterministic_bytes(seed, "signature-base", len(valid_signature)),
-        ]
-        artifact_kind = "signature"
-    else:
-        raise UnsupportedCapability(
-            f"fuzz target {operation!r} is not supported for {family}; "
-            "use decapsulate for ML-KEM or verify for signatures"
-        )
-
-    cases: list[AdversarialCase] = []
-    findings: list[str] = []
-    timeouts = 0
-    errors = 0
-    artifact_dir = config.adversarial.corpus_dir / "artifacts" / f"{family}-{parameter}-{seed}"
-    for index in range(iterations):
-        base = seeds[index % len(seeds)]
-        data = _mutate(base, rng, config.adversarial.max_input_size_bytes)
-        start = time.perf_counter_ns()
-        try:
-            outcome = run_with_timeout(
-                partial(target, data),
-                timeout_seconds=timeout,
-                description=f"fuzz {operation} iteration {index}",
+    worker, isolation_note = _create_worker(provider, config)
+    runner = _IsolatedRunner(provider, worker)
+    try:
+        if family == "ML-KEM" and operation == "decapsulate":
+            valid_secret, valid_ciphertext = provider.encapsulate(
+                family, parameter, pair.public_key
             )
-        except OperationTimeout as exc:
-            timeouts += 1
-            outcome = _Outcome("timeout", False, str(exc))
-        except Exception as exc:
-            errors += 1
-            outcome = _Outcome("error", False, f"{type(exc).__name__}: {exc}")
-        elapsed = (time.perf_counter_ns() - start) / 1_000_000
-        if outcome.outcome in {"timeout", "error"}:
-            artifact_dir.mkdir(parents=True, exist_ok=True)
-            artifact = artifact_dir / f"{index:06d}-{_sha256(data)[:16]}.json"
-            artifact.write_text(
-                json.dumps(
-                    {
-                        "algorithm": family,
-                        "parameter_set": parameter,
-                        "operation": operation,
-                        "iteration": index,
-                        "seed": seed,
-                        "input_class": artifact_kind,
-                        "input_hex": data.hex(),
-                        "input_sha256": _sha256(data),
-                        "outcome": outcome.outcome,
-                        "message": outcome.message,
-                    },
-                    indent=2,
-                    sort_keys=True,
+
+            def execute(data: bytes, description: str) -> tuple[_Outcome, float]:
+                outcome, elapsed, secret = runner.decapsulate(
+                    family, parameter, private_key, data, timeout, description
                 )
-                + "\n",
-                encoding="utf-8",
+                if outcome.outcome == "accepted":
+                    if isinstance(secret, bytes) and secret == valid_secret:
+                        outcome = _Outcome("accepted", True, "original secret reproduced")
+                    elif isinstance(secret, bytes):
+                        outcome = _Outcome("implicit-rejection", True, "different secret returned")
+                    else:
+                        outcome = _Outcome("error", False, "provider returned no shared secret")
+                return outcome, elapsed
+
+            seeds = [
+                b"",
+                b"\x00" * len(valid_ciphertext),
+                _deterministic_bytes(seed, "kem-base", len(valid_ciphertext)),
+            ]
+            artifact_kind = "ciphertext"
+        elif family in {"ML-DSA", "SLH-DSA"} and operation == "verify":
+            message = b"pqc-forge fuzz message"
+            valid_signature = provider.sign(family, parameter, pair.private_key, message)
+
+            def execute(data: bytes, description: str) -> tuple[_Outcome, float]:
+                outcome, elapsed, valid = runner.verify(
+                    family, parameter, pair.public_key, message, data, timeout, description
+                )
+                if outcome.outcome == "accepted":
+                    accepted = bool(valid)
+                    outcome = _Outcome(
+                        "accepted" if accepted else "rejected", accepted, "verification result"
+                    )
+                return outcome, elapsed
+
+            seeds = [
+                b"",
+                b"\x00" * len(valid_signature),
+                _deterministic_bytes(seed, "signature-base", len(valid_signature)),
+            ]
+            artifact_kind = "signature"
+        else:
+            raise UnsupportedCapability(
+                f"fuzz target {operation!r} is not supported for {family}; "
+                "use decapsulate for ML-KEM or verify for signatures"
             )
-            findings.append(f"{outcome.outcome} at iteration {index} ({artifact.name})")
-        cases.append(
-            AdversarialCase(
-                id=f"fuzz-{index}",
-                name=f"mutation {index}",
-                algorithm=family,
-                parameter_set=parameter,
-                operation=operation,
-                input_class=artifact_kind,
-                outcome=outcome.outcome,
-                accepted=outcome.accepted,
-                message=outcome.message[:300],
-                duration_ms=elapsed,
-                artifact_sha256=_sha256(data),
+
+        cases: list[AdversarialCase] = []
+        findings: list[str] = []
+        timeouts = 0
+        crashes = 0
+        errors = 0
+        artifact_dir = config.adversarial.corpus_dir / "artifacts" / f"{family}-{parameter}-{seed}"
+        for index in range(iterations):
+            base = seeds[index % len(seeds)]
+            data = _mutate(base, rng, config.adversarial.max_input_size_bytes)
+            outcome, elapsed = execute(data, f"fuzz {operation} iteration {index}")
+            if outcome.outcome == "timeout":
+                timeouts += 1
+            elif outcome.outcome == "crash":
+                crashes += 1
+            elif outcome.outcome == "error":
+                errors += 1
+            if outcome.outcome in {"timeout", "crash", "error"}:
+                artifact_dir.mkdir(parents=True, exist_ok=True)
+                artifact = artifact_dir / f"{index:06d}-{_sha256(data)[:16]}.json"
+                artifact.write_text(
+                    json.dumps(
+                        {
+                            "algorithm": family,
+                            "parameter_set": parameter,
+                            "operation": operation,
+                            "iteration": index,
+                            "seed": seed,
+                            "input_class": artifact_kind,
+                            "input_hex": data.hex(),
+                            "input_sha256": _sha256(data),
+                            "outcome": outcome.outcome,
+                            "message": outcome.message,
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                findings.append(f"{outcome.outcome} at iteration {index} ({artifact.name})")
+            cases.append(
+                AdversarialCase(
+                    id=f"fuzz-{index}",
+                    name=f"mutation {index}",
+                    algorithm=family,
+                    parameter_set=parameter,
+                    operation=operation,
+                    input_class=artifact_kind,
+                    outcome=outcome.outcome,
+                    accepted=outcome.accepted,
+                    message=outcome.message[:300],
+                    duration_ms=elapsed,
+                    artifact_sha256=_sha256(data),
+                )
             )
-        )
-        if outcome.outcome == "accepted" and outcome.message == "original secret reproduced":
-            findings.append(
-                f"malformed ciphertext reproduced the original secret at iteration {index}"
-            )
+            if outcome.outcome == "accepted" and outcome.message == "original secret reproduced":
+                findings.append(
+                    f"malformed ciphertext reproduced the original secret at iteration {index}"
+                )
+    finally:
+        if worker is not None:
+            worker.close()
+
+    limitations = adversarial_limitations(process_isolated=runner.process_isolated)
+    if isolation_note is not None:
+        limitations.append(isolation_note)
+    if errors:
+        limitations.append(f"{errors} unexpected provider errors occurred")
+    if crashes:
+        limitations.append(f"{crashes} worker crashes occurred; the worker was restarted")
     return FuzzReport(
         tool=tool_metadata(),
         timestamp=utc_now_iso(),
@@ -547,11 +846,10 @@ def run_fuzz(
         iterations=iterations,
         configuration=config.adversarial.model_dump(mode="json"),
         cases=cases,
-        crashes=0,
+        crashes=crashes,
         timeouts=timeouts,
         findings=findings,
-        limitations=adversarial_limitations()
-        + ([f"{errors} unexpected provider errors occurred"] if errors else []),
+        limitations=limitations,
     )
 
 
@@ -591,11 +889,21 @@ def _mutate(base: bytes, rng: random.Random, max_size: int) -> bytes:
     return bytes(data[:max_size])
 
 
-def adversarial_limitations() -> list[str]:
-    return [
+def adversarial_limitations(*, process_isolated: bool = True) -> list[str]:
+    limitations = [
         "Malformed-input testing does not break or disprove the underlying cryptographic construction.",
         "In-process testing cannot detect all native memory-safety faults; native providers should also be fuzzed externally.",
         "A rejection is expected behavior for most malformed inputs and is not itself a security finding.",
         "Tests target only the explicitly selected local provider and parameter set.",
-        "Timeout handling uses a worker thread; a stuck native operation may not be forcibly terminated.",
     ]
+    if process_isolated:
+        limitations.append(
+            "Untrusted provider operations run in a separate worker process; a timeout or "
+            "crash kills the worker process tree and the next operation starts a fresh worker."
+        )
+    else:
+        limitations.append(
+            "Timeout handling uses a worker thread; a stuck native operation may not be forcibly "
+            "terminated and the process may remain contaminated."
+        )
+    return limitations

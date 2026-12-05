@@ -118,6 +118,17 @@ class OperationTimeout(ForgeError):
     exit_code = ExitCode.TIMEOUT
 
 
+class WorkerCrashed(ForgeError):
+    """An isolated worker process terminated before returning a result.
+
+    This is distinct from a timeout: the worker may have hit a native crash,
+    exhausted memory, or called ``os._exit``. The worker is discarded and a
+    fresh one is started for the next operation.
+    """
+
+    exit_code = ExitCode.FAILURE
+
+
 class StorageError(ForgeError):
     """Local result persistence failed."""
 

@@ -119,3 +119,17 @@ Third-party providers can register an entry point in the
 
 Interoperability between two providers is evidence of agreement, not proof of
 correctness. Self-interoperability is explicitly labelled as non-independent.
+
+`cryptography` and the OpenSSL CLI provider share OpenSSL libcrypto. The OpenSSL
+CLI provider also uses `cryptography` to expand raw FIPS 203/204 private seeds
+because OpenSSL requires the expanded key, not a seed-only PKCS#8 container.
+Interoperability cells for that pair are labelled `shared-backend`; they are not
+independent implementation validation. A `liboqs` pair with an OpenSSL-backed
+provider is labelled `independent`, with the caveat that shared utility or hash
+dependencies may still exist.
+
+Adversarial malformed-input operations run in a separate worker process by
+default (`adversarial.process_isolation = true`). Untrusted known-answer vector
+operations use the same mechanism (`lab.process_isolation = true`). Providers
+that cannot be reconstructed by name fall back to a thread and record that
+limitation.

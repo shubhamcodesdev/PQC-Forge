@@ -67,5 +67,5 @@ inspects.
 
 ## Reporting a vulnerability
 
-See [SECURITY.md](../SECURITY.md). Do not open a public issue for a suspected
+See [SECURITY.md](https://github.com/shubhamcodesdev/PQC-Forge/blob/main/SECURITY.md). Do not open a public issue for a suspected
 vulnerability.

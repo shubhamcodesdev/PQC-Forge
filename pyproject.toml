@@ -51,10 +51,10 @@ docs = ["mkdocs>=1.6", "mkdocs-material>=9.5"]
 pqc-forge = "pqc_forge.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/pqc-forge/pqc-forge"
-Documentation = "https://github.com/pqc-forge/pqc-forge/tree/main/docs"
-Issues = "https://github.com/pqc-forge/pqc-forge/issues"
-Security = "https://github.com/pqc-forge/pqc-forge/blob/main/SECURITY.md"
+Homepage = "https://github.com/shubhamcodesdev/PQC-Forge"
+Documentation = "https://github.com/shubhamcodesdev/PQC-Forge/tree/main/docs"
+Issues = "https://github.com/shubhamcodesdev/PQC-Forge/issues"
+Security = "https://github.com/shubhamcodesdev/PQC-Forge/blob/main/SECURITY.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pqc_forge"]

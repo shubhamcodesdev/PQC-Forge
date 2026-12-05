@@ -161,6 +161,7 @@ class LabConfig(_Section):
     run_negative: bool = True
     max_negative_cases: int = Field(default=32, ge=1, le=10_000)
     allow_generated_regression_vectors: bool = True
+    process_isolation: bool = True
 
     @field_validator("vector_dir")
     @classmethod
@@ -196,6 +197,7 @@ class AdversarialConfig(_Section):
     seed: int = 0
     corpus_dir: Path = Path("fuzz-corpus")
     use_atheris: bool = True
+    process_isolation: bool = True
 
     @field_validator("corpus_dir")
     @classmethod

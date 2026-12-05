@@ -102,6 +102,23 @@ class TestStatus(str, Enum):
     UNSUPPORTED = "unsupported"
 
 
+class ProviderIndependence(str, Enum):
+    """How independent a producer/consumer provider pair is.
+
+    ``independent`` means the implementations under test do not share the
+    post-quantum primitive implementation. ``shared-backend`` means both sides
+    ultimately use the same cryptographic library (for example OpenSSL through
+    the ``cryptography`` bindings and the OpenSSL CLI). ``self`` means the same
+    provider produced and consumed the artifact. ``unknown`` is used for
+    providers whose implementation relationships cannot be established.
+    """
+
+    INDEPENDENT = "independent"
+    SHARED_BACKEND = "shared-backend"
+    SELF = "self"
+    UNKNOWN = "unknown"
+
+
 class Severity(str, Enum):
     """Qualitative severity. The rubric is documented in docs/migration-guide.md."""
 
@@ -287,6 +304,8 @@ class InteropCell(_Model):
     status: TestStatus
     detail: str = ""
     duration_ms: float = 0.0
+    independence: ProviderIndependence = ProviderIndependence.UNKNOWN
+    independence_detail: str = ""
 
 
 class InteropSummary(_Model):
@@ -296,6 +315,9 @@ class InteropSummary(_Model):
     skipped: int = 0
     unsupported: int = 0
     errors: int = 0
+    independent_passed: int = 0
+    shared_backend_passed: int = 0
+    self_passed: int = 0
 
 
 class InteropReport(_Model):
@@ -307,6 +329,7 @@ class InteropReport(_Model):
     providers: list[str]
     cells: list[InteropCell] = Field(default_factory=list)
     summary: InteropSummary = Field(default_factory=InteropSummary)
+    independence: dict[str, Any] = Field(default_factory=dict)
     limitations: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 

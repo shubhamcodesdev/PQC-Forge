@@ -346,6 +346,7 @@ def lab_kat(
             parameter_set or None,
             vectors,
             timeout_seconds=context.config.interop.timeout_seconds,
+            config=context.config,
         )
         if not no_save:
             context.save(report)

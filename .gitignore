@@ -38,6 +38,9 @@ pqc-forge-*.html
 pqc-forge-*.csv
 schemas/
 
+# Documentation build output
+site/
+
 # IDE and OS
 .idea/
 .vscode/

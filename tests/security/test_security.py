@@ -49,6 +49,18 @@ def test_output_path_inside_root(tmp_path: Path) -> None:
     assert root.resolve() in target.parents
 
 
+def test_output_path_refuses_dangling_symlink(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    link = root / "dangling.json"
+    try:
+        link.symlink_to(tmp_path / "missing.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    with pytest.raises(SecurityRefusal):
+        ensure_safe_output_file(link, root=root)
+
+
 def test_private_key_is_redacted_before_reporting(tmp_path: Path, config: ForgeConfig) -> None:
     root = tmp_path / "project"
     root.mkdir()

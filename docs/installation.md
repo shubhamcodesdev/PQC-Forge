@@ -10,7 +10,7 @@
 ## Install from source
 
 ```bash
-git clone https://github.com/pqc-forge/pqc-forge.git
+git clone https://github.com/shubhamcodesdev/PQC-Forge.git
 cd pqc-forge
 python -m venv .venv
 # Windows: .venv\Scripts\activate
@@ -102,13 +102,16 @@ pqc-forge config validate pqc-forge.toml
 | `providers` | `enabled` | `cryptography`, `openssl`, `liboqs` | Discovery order |
 | `providers` | `probe_timeout_seconds` | 10 | Bound provider probing |
 | `lab` | `vector_dir` | bundled vectors | Override with `PQC_FORGE_VECTOR_DIR` |
+| `lab` | `process_isolation` | `true` | Run untrusted KAT vector operations in a worker process |
 | `benchmark` | `trials` | 50 | Samples per operation |
 | `benchmark` | `outlier_method` | `iqr` | `none` or `iqr` |
 | `tls` | `allow_external` | `false` | External inspection is opt-in |
 | `tls` | `require_authorization` | `true` | Require `--authorized` |
+| `adversarial` | `process_isolation` | `true` | Run malformed operations in a worker process |
+| `adversarial` | `timeout_seconds` | 5 | Bound each malformed operation |
 | `storage` | `enabled` | `true` | Local SQLite history |
 
-The full list is documented in [`src/pqc_forge/config.py`](../src/pqc_forge/config.py)
+The full list is documented in [`src/pqc_forge/config.py`](https://github.com/shubhamcodesdev/PQC-Forge/blob/main/src/pqc_forge/config.py)
 and printed by `pqc-forge config init`.
 
 ## Docker

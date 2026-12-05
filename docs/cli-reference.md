@@ -84,6 +84,12 @@ pqc-forge lab kat -a ml-kem -p ML-KEM-768 --format json
 Options: `--algorithm/-a` (required), `--parameter-set/-p` (repeatable),
 `--provider`, `--format`, `--output`, `--no-save`.
 
+Untrusted vector operations run in a persistent worker process by default when
+the provider can be reconstructed by name (`lab.process_isolation = true`). A
+timeout or crash kills the worker process tree and the next case starts a fresh
+worker. If isolation is disabled or unavailable, the report records that the
+fallback thread timeout cannot forcibly terminate a stuck native call.
+
 ### `lab functional`
 
 Self-consistency and negative-input tests: round trips, tampered ciphertext
@@ -119,6 +125,8 @@ Options: `--algorithm/-a` (repeatable), `--parameter-set/-p` (repeatable),
 
 When fewer than two independent providers are available, the report states
 that the matrix is self-interoperability and **not independent validation**.
+`cryptography` and the OpenSSL CLI provider are reported as `shared-backend`
+because they share OpenSSL libcrypto and key-conversion paths.
 
 ## Adversarial testing
 
@@ -129,6 +137,11 @@ Deterministic malformed-input suite.
 ```bash
 pqc-forge fuzz suite -a ml-kem -p ML-KEM-768
 ```
+
+Malformed operations run in a separate worker process by default. A timeout or
+crash kills the worker process tree and the next operation starts a fresh
+worker. Disable with `adversarial.process_isolation = false`; the report then
+records the thread-fallback limitation.
 
 ### `fuzz run`
 

@@ -36,6 +36,7 @@ _GITHUB_TOKEN = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")
 _SLACK_TOKEN = re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")
 _HEX_SECRET = re.compile(r"(?i)\b(?:0x)?[0-9a-f]{64,}\b")
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
 def redact_text(text: str) -> str:
@@ -66,8 +67,13 @@ def redact_text(text: str) -> str:
 
 
 def redact_evidence(excerpt: str, *, max_chars: int = 240) -> str:
-    """Redact and truncate a single-line evidence excerpt."""
-    collapsed = " ".join(excerpt.replace("\x00", "").split())
+    """Redact and truncate a single-line evidence excerpt.
+
+    C0/C1 control characters are removed so that a scanned file cannot inject
+    terminal escape sequences into a rendered report.
+    """
+    cleaned = _CONTROL_CHARS.sub("", excerpt)
+    collapsed = " ".join(cleaned.split())
     redacted = redact_text(collapsed)
     if len(redacted) > max_chars:
         return redacted[: max_chars - 1] + "\u2026"
