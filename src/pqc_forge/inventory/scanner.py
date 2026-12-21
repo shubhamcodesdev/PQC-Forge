@@ -35,6 +35,7 @@ from ..util.platform import platform_info, tool_metadata, utc_now_iso
 from ..util.redact import redact_evidence
 from .ast_python import analyze_python_source
 from .elf import analyze_elf_file_if_elf
+from .pe import analyze_pe_file_if_pe
 from .rules import COMPILED_RULES, CompiledRule
 
 log = get_logger("inventory.scanner")
@@ -354,6 +355,87 @@ def scan_project(
                             suppressed=False,
                             suppression_reason=None,
                             metadata=elf_meta,
+                        )
+                    )
+                if truncated:
+                    errors.append("finding limit reached; inventory is truncated")
+                    break
+                continue
+        if scan_config.pe_binary:
+            pe_result = analyze_pe_file_if_pe(
+                path,
+                relative_path=relative,
+                max_bytes=scan_config.max_file_size_bytes,
+            )
+            if pe_result is not None:
+                files_scanned += 1
+                pe_context = classify_context(path)
+                pe_stripped_note: str | None = None
+                for pe_diag in pe_result.diagnostics:
+                    if pe_diag.kind in {"stripped-binary", "missing-imports"}:
+                        if pe_diag.kind == "stripped-binary":
+                            pe_stripped_note = pe_diag.message
+                        if pe_diag.message not in extra_limitations:
+                            extra_limitations.append(pe_diag.message)
+                    else:
+                        errors.append(pe_diag.message)
+                seen_pe: set[tuple[str, str, str, str | None]] = set()
+                for pe_det in pe_result.detections:
+                    if pe_det.confidence < scan_config.min_confidence:
+                        continue
+                    pe_key = (pe_det.rule_id, pe_det.symbol_name, pe_det.source, pe_det.dll_name)
+                    if pe_key in seen_pe:
+                        continue
+                    seen_pe.add(pe_key)
+                    if len(findings) >= scan_config.max_findings:
+                        truncated = True
+                        break
+                    pe_meta: dict[str, object] = {
+                        "detection_method": "pe",
+                        "evidence_kind": pe_det.evidence_kind,
+                        "symbol_name": pe_det.symbol_name,
+                        "source": pe_det.source,
+                        "pe_format": pe_det.header.pe_format,
+                        "machine": pe_det.header.machine,
+                        "pe_type": pe_det.header.pe_type,
+                        "stripped": pe_det.header.stripped,
+                    }
+                    if pe_det.dll_name is not None:
+                        pe_meta["dll_name"] = pe_det.dll_name
+                    if pe_det.file_offset is not None:
+                        pe_meta["file_offset"] = pe_det.file_offset
+                    if pe_det.library is not None:
+                        pe_meta["library"] = pe_det.library
+                    if pe_det.primitive is not None:
+                        pe_meta["primitive"] = pe_det.primitive
+                    if pe_det.uncertainty is not None:
+                        pe_meta["uncertainty"] = pe_det.uncertainty
+                    if pe_stripped_note is not None:
+                        pe_meta["reduced_coverage"] = pe_stripped_note
+                    if pe_det.header.pdb_path is not None:
+                        pe_meta["pdb_path"] = pe_det.header.pdb_path
+                    findings.append(
+                        ScanFinding(
+                            id=_finding_id(
+                                relative,
+                                0,
+                                f"{pe_det.rule_id}:{pe_det.symbol_name}:{pe_det.source}:{pe_det.dll_name or ''}",
+                            ),
+                            rule_id=pe_det.rule_id,
+                            file=relative,
+                            line=0,
+                            column=0,
+                            algorithm=pe_det.algorithm,
+                            family=pe_det.family,
+                            algorithm_class=pe_det.algorithm_class,
+                            quantum_risk=pe_det.quantum_risk,
+                            context=pe_context,
+                            language="pe",
+                            confidence=pe_det.confidence,
+                            evidence=pe_det.evidence,
+                            suppressed=False,
+                            suppression_reason=None,
+                            metadata=pe_meta,
                         )
                     )
                 if truncated:
