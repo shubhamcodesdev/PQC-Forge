@@ -22,6 +22,7 @@ nav:
   - Enterprise Python AST Discovery: enterprise/AST_DISCOVERY.md
   - Enterprise ELF Binary Discovery: enterprise/ELF_BINARY_DISCOVERY.md
   - Enterprise PE Binary Discovery: enterprise/PE_BINARY_DISCOVERY.md
+  - Enterprise Mach-O Binary Discovery: enterprise/MACHO_BINARY_DISCOVERY.md
   - Development: development.md
   - Remediation report: review/REMEDIATION_REPORT.md
   - Final release audit: review/FINAL_RELEASE_AUDIT.md

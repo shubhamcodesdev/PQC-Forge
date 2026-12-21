@@ -97,6 +97,7 @@ class ScanConfig(_Section):
     python_ast: bool = True
     elf_binary: bool = True
     pe_binary: bool = True
+    macho_binary: bool = True
     min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
     excluded_dirs: list[str] = Field(
         default_factory=lambda: [

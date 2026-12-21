@@ -350,7 +350,7 @@ def _merge_occurrence(
 def _finding_to_occurrence(finding: ScanFinding) -> CdxOccurrence:
     line_num = finding.line if finding.line >= 1 else None
     file_offset = finding.metadata.get("file_offset")
-    if finding.metadata.get("detection_method") in {"elf", "pe"}:
+    if finding.metadata.get("detection_method") in {"elf", "pe", "macho"}:
         offset = int(file_offset) if isinstance(file_offset, int) and file_offset >= 0 else None
     else:
         offset = max(0, finding.column - 1) if line_num is not None else None

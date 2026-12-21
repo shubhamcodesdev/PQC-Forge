@@ -35,6 +35,7 @@ from ..util.platform import platform_info, tool_metadata, utc_now_iso
 from ..util.redact import redact_evidence
 from .ast_python import analyze_python_source
 from .elf import analyze_elf_file_if_elf
+from .macho import analyze_macho_file_if_macho
 from .pe import analyze_pe_file_if_pe
 from .rules import COMPILED_RULES, CompiledRule
 
@@ -436,6 +437,97 @@ def scan_project(
                             suppressed=False,
                             suppression_reason=None,
                             metadata=pe_meta,
+                        )
+                    )
+                if truncated:
+                    errors.append("finding limit reached; inventory is truncated")
+                    break
+                continue
+        if scan_config.macho_binary:
+            macho_result = analyze_macho_file_if_macho(
+                path,
+                relative_path=relative,
+                max_bytes=scan_config.max_file_size_bytes,
+            )
+            if macho_result is not None:
+                files_scanned += 1
+                macho_context = classify_context(path)
+                stripped_by_slice: dict[tuple[str, int], str] = {}
+                for sl in macho_result.slices:
+                    if sl.stripped:
+                        stripped_by_slice[(sl.cpu_type, sl.slice_offset)] = (
+                            f"Mach-O slice {sl.cpu_type} @ 0x{sl.slice_offset:x} in {relative} is "
+                            "stripped (LC_SYMTAB absent); discovery is limited to dylib dependencies"
+                        )
+                for macho_diag in macho_result.diagnostics:
+                    if macho_diag.kind == "stripped-binary":
+                        if macho_diag.message not in extra_limitations:
+                            extra_limitations.append(macho_diag.message)
+                    else:
+                        errors.append(macho_diag.message)
+                seen_macho: set[tuple[str, str, str, int]] = set()
+                for macho_det in macho_result.detections:
+                    if macho_det.confidence < scan_config.min_confidence:
+                        continue
+                    macho_key = (
+                        macho_det.rule_id,
+                        macho_det.symbol_name,
+                        macho_det.slice_arch,
+                        macho_det.slice_offset,
+                    )
+                    if macho_key in seen_macho:
+                        continue
+                    seen_macho.add(macho_key)
+                    if len(findings) >= scan_config.max_findings:
+                        truncated = True
+                        break
+                    macho_meta: dict[str, object] = {
+                        "detection_method": "macho",
+                        "evidence_kind": macho_det.evidence_kind,
+                        "symbol_name": macho_det.symbol_name,
+                        "slice_arch": macho_det.slice_arch,
+                        "slice_offset": macho_det.slice_offset,
+                        "macho_format": macho_det.header.macho_format,
+                        "endianness": macho_det.header.endianness,
+                        "file_type": macho_det.header.file_type,
+                        "stripped": macho_det.header.stripped,
+                        "is_fat": macho_result.is_fat,
+                    }
+                    if macho_det.file_offset is not None:
+                        macho_meta["file_offset"] = macho_det.file_offset
+                    if macho_det.library is not None:
+                        macho_meta["library"] = macho_det.library
+                    if macho_det.primitive is not None:
+                        macho_meta["primitive"] = macho_det.primitive
+                    if macho_det.uncertainty is not None:
+                        macho_meta["uncertainty"] = macho_det.uncertainty
+                    slice_stripped_note = stripped_by_slice.get(
+                        (macho_det.slice_arch, macho_det.slice_offset)
+                    )
+                    if slice_stripped_note is not None:
+                        macho_meta["reduced_coverage"] = slice_stripped_note
+                    findings.append(
+                        ScanFinding(
+                            id=_finding_id(
+                                relative,
+                                0,
+                                f"{macho_det.rule_id}:{macho_det.symbol_name}:{macho_det.slice_arch}:{macho_det.slice_offset}",
+                            ),
+                            rule_id=macho_det.rule_id,
+                            file=relative,
+                            line=0,
+                            column=0,
+                            algorithm=macho_det.algorithm,
+                            family=macho_det.family,
+                            algorithm_class=macho_det.algorithm_class,
+                            quantum_risk=macho_det.quantum_risk,
+                            context=macho_context,
+                            language="macho",
+                            confidence=macho_det.confidence,
+                            evidence=macho_det.evidence,
+                            suppressed=False,
+                            suppression_reason=None,
+                            metadata=macho_meta,
                         )
                     )
                 if truncated:
