@@ -16,6 +16,13 @@ from rich.console import Console
 from rich.table import Table
 
 from . import __version__
+from .cbom import (
+    build_cbom,
+    cbom_from_report_dict,
+    render_cbom_json,
+    validate_cbom,
+    validate_cbom_or_raise,
+)
 from .config import config_to_toml, load_config, write_default_config
 from .core import (
     create_context,
@@ -43,6 +50,7 @@ from .reporting import (
     write_report,
     write_schemas,
 )
+from .util.paths import ensure_safe_cli_output_file
 
 app = typer.Typer(
     name="pqc-forge",
@@ -63,6 +71,7 @@ report_app = typer.Typer(help="Render, validate, and export reports.", no_args_i
 results_app = typer.Typer(help="Inspect the local SQLite result store.", no_args_is_help=True)
 providers_app = typer.Typer(help="Inspect cryptographic providers.", no_args_is_help=True)
 vectors_app = typer.Typer(help="Inspect and import official test vectors.", no_args_is_help=True)
+cbom_app = typer.Typer(help="Export and validate CycloneDX 1.6 CBOMs.", no_args_is_help=True)
 
 for name, sub in (
     ("config", config_app),
@@ -77,6 +86,7 @@ for name, sub in (
     ("results", results_app),
     ("providers", providers_app),
     ("vectors", vectors_app),
+    ("cbom", cbom_app),
 ):
     app.add_typer(sub, name=name)
 
@@ -926,6 +936,99 @@ def vectors_import(
     )
     for reason in imported.groups_skipped:
         typer.echo(f"  skipped: {reason}")
+
+
+# --------------------------------------------------------------------------- #
+# CBOM (CycloneDX 1.6)
+# --------------------------------------------------------------------------- #
+
+
+@cbom_app.command("export")
+def cbom_export(
+    ctx: typer.Context,
+    target: Path = typer.Argument(
+        Path("."),
+        help="Project directory to scan, or report file when --from-report is set.",
+    ),
+    from_report: bool = typer.Option(
+        False,
+        "--from-report",
+        help="Treat target as an existing PQC-Forge JSON report (inventory, tls, or migration).",
+    ),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Destination CBOM JSON file."),
+    deterministic: bool = typer.Option(
+        True,
+        "--deterministic/--no-deterministic",
+        help="Produce deterministic bom-refs, ordering, and serialNumber.",
+    ),
+    pretty: bool = typer.Option(True, "--pretty/--compact", help="Pretty-print JSON output."),
+    validate: bool = typer.Option(
+        True,
+        "--validate/--no-validate",
+        help="Validate the generated CBOM against CycloneDX 1.6 rules before emitting.",
+    ),
+    no_save: bool = typer.Option(False, "--no-save", help="Do not save intermediate scan report."),
+) -> None:
+    """Export a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) in JSON."""
+    context = _context(ctx)
+    try:
+        if from_report:
+            if not target.is_file():
+                raise ValidationError(f"report file not found: {target}")
+            try:
+                raw = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValidationError(f"cannot read report: {exc}") from exc
+            if not isinstance(raw, dict):
+                raise ValidationError("report must be a JSON object")
+            try:
+                document = cbom_from_report_dict(raw, deterministic=deterministic)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+        else:
+            scan_report = run_scan(context, target, save=not no_save)
+            document = build_cbom(scan_report=scan_report, deterministic=deterministic)
+
+        if validate:
+            validate_cbom_or_raise(document.to_cdx_dict())
+
+        rendered = render_cbom_json(document, pretty=pretty)
+        if output is not None:
+            destination = ensure_safe_cli_output_file(output)
+            destination.write_text(rendered, encoding="utf-8")
+            typer.echo(str(destination))
+        else:
+            typer.echo(rendered, nl=False)
+    except ForgeError as exc:
+        raise _fail(exc) from exc
+
+
+@cbom_app.command("validate")
+def cbom_validate(
+    input_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="CBOM JSON file."),
+    as_json: bool = typer.Option(False, "--json", help="Emit validation result as JSON."),
+) -> None:
+    """Validate a JSON document against CycloneDX 1.6 CBOM rules."""
+    try:
+        raw = json.loads(input_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise _fail(ValidationError(f"cannot read CBOM file: {exc}")) from exc
+
+    result = validate_cbom(raw)
+    if as_json:
+        typer.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    elif result.valid:
+        typer.echo(
+            f"valid CycloneDX {result.spec_version} CBOM "
+            f"({result.cryptographic_asset_count} cryptographic assets, "
+            f"{result.component_count} components)"
+        )
+    else:
+        for err in result.errors:
+            typer.echo(f"error: {err}", err=True)
+
+    if not result.valid:
+        raise typer.Exit(code=int(ExitCode.VALIDATION_FAILED))
 
 
 def run() -> None:  # pragma: no cover - console entry point

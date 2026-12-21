@@ -25,6 +25,7 @@ from ..models import (
     Severity,
 )
 from ..util.platform import platform_info, tool_metadata, utc_now_iso
+from .hndl import assess_hndl
 from .policies import MigrationPolicy, load_policy, policy_summary
 
 log = get_logger("migration.assessor")
@@ -404,6 +405,9 @@ def assess_project(
     findings.extend(_dependency_findings(scan_report, policy))
     findings.extend(_key_management_findings(scan_report, policy))
     findings.extend(_policy_findings(scan_report, policy))
+    active_findings = _active(scan_report, policy)
+    hndl_assessments, hndl_findings, hndl_summary = assess_hndl(active_findings, policy)
+    findings.extend(hndl_findings)
     findings.sort(key=lambda finding: (finding.priority.value, finding.severity.value, finding.id))
     readiness = _readiness(scan_report, findings)
     return MigrationReport(
@@ -415,6 +419,8 @@ def assess_project(
         inventory_summary=scan_report.summary,
         findings=findings,
         readiness=readiness,
+        hndl_assessments=hndl_assessments,
+        hndl_summary=hndl_summary,
         methodology=methodology(),
         limitations=migration_limitations(),
     )

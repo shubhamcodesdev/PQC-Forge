@@ -107,10 +107,16 @@ def render_sarif(report: Any) -> str:
                         {
                             "physicalLocation": {
                                 "artifactLocation": {"uri": finding.file},
-                                "region": {
-                                    "startLine": finding.line,
-                                    "startColumn": finding.column,
-                                },
+                                **(
+                                    {
+                                        "region": {
+                                            "startLine": finding.line,
+                                            "startColumn": max(1, finding.column),
+                                        }
+                                    }
+                                    if finding.line >= 1
+                                    else {}
+                                ),
                             }
                         }
                     ],

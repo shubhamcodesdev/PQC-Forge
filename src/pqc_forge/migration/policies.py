@@ -10,8 +10,35 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..errors import ConfigError
+from ..models import SensitivityLevel
 
 POLICY_SCHEMA_VERSION = 1
+
+
+class HndlPolicyConfig(BaseModel):
+    """Optional policy-configured parameters for HNDL assessment.
+
+    ``quantum_arrival_estimate_years`` defaults to ``None`` (unknown). PQC-Forge
+    never invents a quantum-computer arrival date.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    data_sensitivity: SensitivityLevel | None = None
+    confidentiality_lifetime_years: float | None = Field(default=None, ge=0.0)
+    estimated_migration_years: float | None = Field(default=None, ge=0.0)
+    quantum_arrival_estimate_years: float | None = Field(default=None, ge=0.0)
+    context_lifetimes_years: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("context_lifetimes_years")
+    @classmethod
+    def _validate_context_lifetimes(cls, values: dict[str, float]) -> dict[str, float]:
+        normalized: dict[str, float] = {}
+        for key, years in values.items():
+            if years < 0.0:
+                raise ValueError(f"confidentiality lifetime for {key!r} must be non-negative")
+            normalized[key.strip().lower()] = years
+        return normalized
 
 
 class MigrationPolicy(BaseModel):
@@ -35,6 +62,7 @@ class MigrationPolicy(BaseModel):
         default_factory=dict
     )
     priority_overrides: dict[str, Literal["P0", "P1", "P2", "P3"]] = Field(default_factory=dict)
+    hndl: HndlPolicyConfig = Field(default_factory=HndlPolicyConfig)
 
     @field_validator("schema_version")
     @classmethod

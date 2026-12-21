@@ -144,6 +144,26 @@ class Confidence(str, Enum):
     HIGH = "high"
 
 
+class SensitivityLevel(str, Enum):
+    """Qualitative data sensitivity classification for HNDL assessment."""
+
+    PUBLIC = "public"
+    INTERNAL = "internal"
+    CONFIDENTIAL = "confidential"
+    RESTRICTED = "restricted"
+    CRITICAL_BANKING = "critical-banking"
+
+
+class HndlExposure(str, Enum):
+    """Qualitative Harvest-Now, Decrypt-Later (HNDL) exposure level."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
 class Capability(_Model):
     """A concrete algorithm/parameter-set capability advertised by a provider."""
 
@@ -458,6 +478,34 @@ class MigrationFinding(_Model):
     methodology_ref: str = "docs/migration-guide.md#rubric"
 
 
+class HndlAssessment(_Model):
+    """Explainable Harvest-Now, Decrypt-Later (HNDL) assessment for an asset group.
+
+    Evaluates Mosca's inequality (``X + Y > Z``) where ``X`` is the required
+    confidentiality lifetime, ``Y`` is the estimated migration duration, and
+    ``Z`` is the policy-configured quantum arrival horizon (or ``None`` when
+    unknown). No quantum arrival date is invented.
+    """
+
+    asset_id: str
+    algorithm: str
+    current_protection: str
+    quantum_vulnerability: QuantumRisk
+    data_sensitivity: SensitivityLevel | None = None
+    confidentiality_lifetime_years: float | None = Field(default=None, ge=0.0)
+    estimated_migration_years: float | None = Field(default=None, ge=0.0)
+    quantum_arrival_years: float | None = Field(default=None, ge=0.0)
+    quantum_arrival_source: Literal["unknown", "policy-configured"] = "unknown"
+    mosca_sum_years: float | None = Field(default=None, ge=0.0)
+    mosca_margin_years: float | None = None
+    mosca_exceeded: bool | None = None
+    hndl_exposure: HndlExposure = HndlExposure.UNKNOWN
+    confidence: Confidence = Confidence.LOW
+    evidence_refs: list[str] = Field(default_factory=list)
+    rationale: str
+    uncertainty_notes: list[str] = Field(default_factory=list)
+
+
 class MigrationReport(_Model):
     schema_version: str = SCHEMA_VERSION
     report_type: Literal["migration"] = "migration"
@@ -469,6 +517,8 @@ class MigrationReport(_Model):
     inventory_summary: ScanSummary = Field(default_factory=ScanSummary)
     findings: list[MigrationFinding] = Field(default_factory=list)
     readiness: dict[str, Any] = Field(default_factory=dict)
+    hndl_assessments: list[HndlAssessment] = Field(default_factory=list)
+    hndl_summary: dict[str, Any] = Field(default_factory=dict)
     methodology: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

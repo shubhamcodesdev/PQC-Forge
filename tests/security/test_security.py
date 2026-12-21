@@ -10,7 +10,7 @@ from pqc_forge.config import ForgeConfig
 from pqc_forge.errors import SecurityRefusal, ValidationError
 from pqc_forge.inventory import scan_project
 from pqc_forge.tls import inspect_tls, validate_target
-from pqc_forge.util.paths import ensure_safe_output_file
+from pqc_forge.util.paths import ensure_safe_cli_output_file, ensure_safe_output_file
 from pqc_forge.util.redact import redact_text
 
 
@@ -79,3 +79,15 @@ def test_private_key_is_redacted_before_reporting(tmp_path: Path, config: ForgeC
 def test_redaction_preserves_non_secret_text() -> None:
     text = "Use ML-KEM-768 and X25519MLKEM768 for hybrid key exchange."
     assert redact_text(text) == text
+
+
+def test_cli_output_path_refuses_symlinked_parent_directory(tmp_path: Path) -> None:
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym_dir"
+    try:
+        sym_dir.symlink_to(real_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available in this environment")
+    with pytest.raises(SecurityRefusal):
+        ensure_safe_cli_output_file(sym_dir / "cbom.json")

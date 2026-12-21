@@ -17,6 +17,10 @@ nav:
   - Benchmarks: benchmarks.md
   - Threat model: threat-model.md
   - Limitations: limitations.md
+  - Enterprise CBOM: enterprise/CBOM.md
+  - Enterprise HNDL Risk Model: enterprise/HNDL_RISK_MODEL.md
+  - Enterprise Python AST Discovery: enterprise/AST_DISCOVERY.md
+  - Enterprise ELF Binary Discovery: enterprise/ELF_BINARY_DISCOVERY.md
   - Development: development.md
   - Remediation report: review/REMEDIATION_REPORT.md
   - Final release audit: review/FINAL_RELEASE_AUDIT.md

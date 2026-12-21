@@ -33,6 +33,8 @@ from ..util.paths import (
 )
 from ..util.platform import platform_info, tool_metadata, utc_now_iso
 from ..util.redact import redact_evidence
+from .ast_python import analyze_python_source
+from .elf import analyze_elf_file_if_elf
 from .rules import COMPILED_RULES, CompiledRule
 
 log = get_logger("inventory.scanner")
@@ -267,6 +269,7 @@ def scan_project(
     errors: list[str] = []
     files_scanned = 0
     truncated = False
+    extra_limitations: list[str] = []
     active_rules = rules or COMPILED_RULES
     seen: set[tuple[str, int, str, str]] = set()
 
@@ -279,6 +282,84 @@ def scan_project(
         if ignore.matches(relative):
             skipped.append(SkippedFile(path=relative, reason="matched project ignore rules"))
             continue
+        if scan_config.elf_binary:
+            elf_result = analyze_elf_file_if_elf(
+                path,
+                relative_path=relative,
+                max_bytes=scan_config.max_file_size_bytes,
+            )
+            if elf_result is not None:
+                files_scanned += 1
+                elf_context = classify_context(path)
+                stripped_note: str | None = None
+                for elf_diag in elf_result.diagnostics:
+                    if elf_diag.kind in {"stripped-binary", "missing-section-headers"}:
+                        if elf_diag.kind == "stripped-binary":
+                            stripped_note = elf_diag.message
+                        if elf_diag.message not in extra_limitations:
+                            extra_limitations.append(elf_diag.message)
+                    else:
+                        errors.append(elf_diag.message)
+                seen_elf: set[tuple[str, str, str]] = set()
+                for elf_det in elf_result.detections:
+                    if elf_det.confidence < scan_config.min_confidence:
+                        continue
+                    elf_key = (elf_det.rule_id, elf_det.symbol_name, elf_det.section)
+                    if elf_key in seen_elf:
+                        continue
+                    seen_elf.add(elf_key)
+                    if len(findings) >= scan_config.max_findings:
+                        truncated = True
+                        break
+                    elf_meta: dict[str, object] = {
+                        "detection_method": "elf",
+                        "evidence_kind": elf_det.evidence_kind,
+                        "symbol_name": elf_det.symbol_name,
+                        "section": elf_det.section,
+                        "elf_class": elf_det.header.elf_class,
+                        "endianness": elf_det.header.endianness,
+                        "elf_type": elf_det.header.elf_type,
+                        "machine": elf_det.header.machine,
+                        "stripped": elf_det.header.stripped,
+                    }
+                    if elf_det.file_offset is not None:
+                        elf_meta["file_offset"] = elf_det.file_offset
+                    if elf_det.library is not None:
+                        elf_meta["library"] = elf_det.library
+                    if elf_det.primitive is not None:
+                        elf_meta["primitive"] = elf_det.primitive
+                    if elf_det.uncertainty is not None:
+                        elf_meta["uncertainty"] = elf_det.uncertainty
+                    if stripped_note is not None:
+                        elf_meta["reduced_coverage"] = stripped_note
+                    findings.append(
+                        ScanFinding(
+                            id=_finding_id(
+                                relative,
+                                0,
+                                f"{elf_det.rule_id}:{elf_det.symbol_name}:{elf_det.section}",
+                            ),
+                            rule_id=elf_det.rule_id,
+                            file=relative,
+                            line=0,
+                            column=0,
+                            algorithm=elf_det.algorithm,
+                            family=elf_det.family,
+                            algorithm_class=elf_det.algorithm_class,
+                            quantum_risk=elf_det.quantum_risk,
+                            context=elf_context,
+                            language="elf",
+                            confidence=elf_det.confidence,
+                            evidence=elf_det.evidence,
+                            suppressed=False,
+                            suppression_reason=None,
+                            metadata=elf_meta,
+                        )
+                    )
+                if truncated:
+                    errors.append("finding limit reached; inventory is truncated")
+                    break
+                continue
         try:
             text = read_text_limited(path, scan_config.max_file_size_bytes)
         except OSError as exc:
@@ -294,6 +375,77 @@ def scan_project(
             context = FindingContext.DEPENDENCY_MANIFEST
         applicable = _rules_for(language, context, active_rules)
         lines = text.splitlines()
+        ast_by_line_family: dict[tuple[str, int, str], ScanFinding] = {}
+        ast_by_line_alg: dict[tuple[str, int, str], ScanFinding] = {}
+        seen_ast: set[tuple[str, int, int, str, str, str]] = set()
+
+        if scan_config.python_ast and language == "python":
+            ast_result = analyze_python_source(
+                text,
+                path=relative,
+                max_evidence_chars=active_config.reporting.max_evidence_chars,
+            )
+            for diag in ast_result.diagnostics:
+                errors.append(diag.message)
+            for det in ast_result.detections:
+                if det.confidence < scan_config.min_confidence:
+                    continue
+                ast_key = (
+                    relative,
+                    det.line,
+                    det.column,
+                    det.rule_id,
+                    det.algorithm,
+                    det.operation,
+                )
+                if ast_key in seen_ast:
+                    continue
+                seen_ast.add(ast_key)
+                if len(findings) >= scan_config.max_findings:
+                    truncated = True
+                    break
+                suppressed = (
+                    _inline_suppressed(lines, det.line - 1) if det.line <= len(lines) else False
+                )
+                meta: dict[str, object] = {
+                    "detection_method": "ast",
+                    "resolved_symbol": det.resolved_symbol,
+                    "operation": det.operation,
+                    "library": det.library,
+                }
+                if det.primitive is not None:
+                    meta["primitive"] = det.primitive
+                if det.uncertainty is not None:
+                    meta["uncertainty"] = det.uncertainty
+                if det.is_hybrid:
+                    meta["hybrid"] = "true"
+                ast_finding = ScanFinding(
+                    id=_finding_id(
+                        relative, det.line, f"{det.rule_id}:{det.operation}:{det.column}"
+                    ),
+                    rule_id=det.rule_id,
+                    file=relative,
+                    line=det.line,
+                    column=det.column,
+                    algorithm=det.algorithm,
+                    family=det.family,
+                    algorithm_class=det.algorithm_class,
+                    quantum_risk=det.quantum_risk,
+                    context=context,
+                    language=language,
+                    confidence=det.confidence,
+                    evidence=det.evidence,
+                    suppressed=suppressed,
+                    suppression_reason="inline pqc-forge: ignore" if suppressed else None,
+                    metadata=meta,
+                )
+                findings.append(ast_finding)
+                ast_by_line_family.setdefault((relative, det.line, det.family.value), ast_finding)
+                ast_by_line_alg.setdefault((relative, det.line, det.algorithm.lower()), ast_finding)
+            if truncated:
+                errors.append("finding limit reached; inventory is truncated")
+                break
+
         for line_index, line in enumerate(lines):
             if not line:
                 continue
@@ -304,7 +456,16 @@ def scan_project(
                 rule = compiled.rule
                 if rule.confidence < scan_config.min_confidence:
                     continue
-                key = (relative, line_index + 1, rule.id, rule.algorithm)
+                line_num = line_index + 1
+                existing_ast = ast_by_line_family.get(
+                    (relative, line_num, rule.family.value)
+                ) or ast_by_line_alg.get((relative, line_num, rule.algorithm.lower()))
+                if existing_ast is not None:
+                    matched_rules = existing_ast.metadata.setdefault("also_matched_rules", [])
+                    if isinstance(matched_rules, list) and rule.id not in matched_rules:
+                        matched_rules.append(rule.id)
+                    continue
+                key = (relative, line_num, rule.id, rule.algorithm)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -351,7 +512,7 @@ def scan_project(
         findings=findings,
         summary=summary,
         skipped=skipped,
-        limitations=inventory_limitations(),
+        limitations=inventory_limitations() + extra_limitations,
         errors=errors,
     )
 

@@ -214,3 +214,26 @@ def ensure_safe_output_file(path: Path, *, root: Path) -> Path:
         raise SecurityRefusal(f"refusing to write through symlink: {path}")
     parent.mkdir(parents=True, exist_ok=True)
     return parent / target.name
+
+
+def ensure_safe_cli_output_file(path: Path, *, relative_root: Path | None = None) -> Path:
+    """Validate a CLI ``--output`` path for both relative and absolute targets.
+
+    - Relative paths must stay inside ``relative_root`` (defaulting to CWD).
+    - Absolute paths must not target a symlink or traverse any symlinked
+      parent directory.
+    """
+    import os
+
+    expanded = path.expanduser()
+    if not expanded.is_absolute():
+        return ensure_safe_output_file(expanded, root=relative_root or Path.cwd())
+
+    normalized = Path(os.path.abspath(str(expanded)))
+    if normalized.is_symlink():
+        raise SecurityRefusal(f"refusing to write through symlink: {path}")
+    for ancestor in (normalized.parent, *normalized.parent.parents):
+        if ancestor.is_symlink():
+            raise SecurityRefusal(f"refusing to write through symlinked directory: {ancestor}")
+    normalized.parent.mkdir(parents=True, exist_ok=True)
+    return normalized
